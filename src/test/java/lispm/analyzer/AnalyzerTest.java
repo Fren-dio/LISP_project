@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import lispm.analyzer.ir.Lambda;
 import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Define;
+import lispm.analyzer.ir.SetBang;
 
 import java.util.List;
 
@@ -192,6 +193,48 @@ class AnalyzerTest {
         Lambda l = (Lambda) d.value();
         assertEquals(List.of("x"), l.params());
         assertEquals("rest", l.restParam());
+    }
+
+    @Test
+    void setGlobal() {
+        // (set! x 42) — глобальная
+        IrNode node = analyze("(set! x 42)");
+        assertInstanceOf(SetBang.class, node);
+        SetBang s = (SetBang) node;
+        assertEquals(VarRef.Scope.GLOBAL, s.scope());
+        assertEquals("x", s.name());
+        assertInstanceOf(Const.class, s.value());
+    }
+
+    @Test
+    void setLocal() {
+        // (let ((x 1)) (set! x 2)) — x мутируется, значит CAPTURED_BOXED
+        IrNode node = analyze("(let ((x 1)) (set! x 2))");
+        Let l = (Let) node;
+        SetBang s = (SetBang) l.body();
+        assertEquals("x", s.name());
+        // мутируемая локальная → boxing
+        assertEquals(VarRef.Scope.CAPTURED_BOXED, s.scope());
+    }
+
+    @Test
+    void localNotMutatedIsPlainLocal() {
+        // (let ((x 1)) x) — x не мутируется → LOCAL
+        IrNode node = analyze("(let ((x 1)) x)");
+        Let l = (Let) node;
+        VarRef ref = (VarRef) l.body();
+        assertEquals(VarRef.Scope.LOCAL, ref.scope());
+    }
+
+    @Test
+    void capturedMutatedIsBoxed() {
+        // (lambda (x) (lambda () (set! x 1))) — x мутируется и захвачен
+        IrNode node = analyze("(lambda (x) (lambda () (set! x 1)))");
+        Lambda outer = (Lambda) node;
+        Lambda inner = (Lambda) outer.body();
+        SetBang s = (SetBang) inner.body();
+        assertEquals("x", s.name());
+        assertEquals(VarRef.Scope.CAPTURED_BOXED, s.scope());
     }
 
 }

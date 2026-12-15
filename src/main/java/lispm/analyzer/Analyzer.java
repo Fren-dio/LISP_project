@@ -9,6 +9,7 @@ import lispm.analyzer.ir.IrNode;
 import lispm.analyzer.ir.Lambda;
 import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Quote;
+import lispm.analyzer.ir.SetBang;
 import lispm.analyzer.ir.VarRef;
 import lispm.runtime.Cons;
 import lispm.runtime.LispBoolean;
@@ -28,20 +29,142 @@ import java.util.Set;
  * Analyzer: S-выражение → IR.
  *
  * Поддерживает: константы, quote, if, begin, lambda (с rest-аргументом),
- * let (в т.ч. именованный), and, or, define, вызовы, ссылки на переменные
- * (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL).
+ * let (обычный и именованный), define, set!, and, or, вызовы, ссылки на
+ * переменные (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL).
  *
- * Пока не поддерживает: set!, TCO, макросы — следующими шагами.
+ * Pre-pass collectMutated отмечает, какие локальные переменные мутируются
+ * через set!, чтобы resolveVar мог выбрать CAPTURED_BOXED (Cell) для них.
+ *
+ * Пока не поддерживает: TCO (TailCall), макросы — следующими шагами.
  */
 public final class Analyzer {
 
-    /** Стек лексических scope'ов. Каждый scope — множество имён. */
-    private final List<Set<String>> scopes = new ArrayList<>();
+    /** Стек лексических scope'ов. */
+    private final List<Scope> scopes = new ArrayList<>();
 
-    /** Имена переменных, которые мутируются (set!) — для boxing. Пока пусто. */
-    private final Set<String> mutated = new HashSet<>();
-
+    /** Публичный вход: pre-pass мутаций + основной проход. */
     public IrNode analyze(LispValue form) {
+        scopes.clear();
+        collectMutated(form);
+        scopes.clear();
+        return analyzeInner(form);
+    }
+
+    // ===================== Pre-pass: сбор мутируемых =====================
+
+    /**
+     * Пройти по форме и отметить, какие переменные мутируются через set!.
+     * Учитывает структуру scope'ов: lambda и let создают новый scope.
+     */
+    private void collectMutated(LispValue form) {
+        if (form instanceof Cons cons) {
+            LispValue head = cons.car();
+            if (head instanceof LispSymbol sym) {
+                switch (sym.name()) {
+                    case "set!" -> {
+                        LispValue target = car(cons.cdr());
+                        if (target instanceof LispSymbol t) {
+                            markMutated(t.name());
+                        }
+                        return;
+                    }
+                    case "lambda" -> {
+                        LispValue paramsVal = car(cons.cdr());
+                        LispValue bodyVal = cdr(cons.cdr());
+                        Scope s = new Scope();
+                        LispValue p = paramsVal;
+                        while (p instanceof Cons c) {
+                            if (c.car() instanceof LispSymbol ps) s.names.add(ps.name());
+                            p = c.cdr();
+                        }
+                        if (p instanceof LispSymbol rest) s.names.add(rest.name());
+                        scopes.add(s);
+                        collectMutatedBody(bodyVal);
+                        scopes.remove(scopes.size() - 1);
+                        return;
+                    }
+                    case "let" -> {
+                        LispValue rest = cons.cdr();
+                        LispValue first = car(rest);
+                        if (first instanceof LispSymbol letName) {
+                            // именованный let: (let name ((x v)) body)
+                            LispValue bindingsVal = car(cdr(rest));
+                            LispValue bodyVal = cdr(cdr(rest));
+                            collectMutatedBindings(bindingsVal);
+                            Scope s = new Scope();
+                            s.names.add(letName.name());
+                            addBindingNames(bindingsVal, s);
+                            scopes.add(s);
+                            collectMutatedBody(bodyVal);
+                            scopes.remove(scopes.size() - 1);
+                        } else {
+                            // обычный let: (let ((x v)) body)
+                            LispValue bindingsVal = first;
+                            LispValue bodyVal = cdr(rest);
+                            collectMutatedBindings(bindingsVal);
+                            Scope s = new Scope();
+                            addBindingNames(bindingsVal, s);
+                            scopes.add(s);
+                            collectMutatedBody(bodyVal);
+                            scopes.remove(scopes.size() - 1);
+                        }
+                        return;
+                    }
+                    default -> { /* прочие формы — рекурсивно ниже */ }
+                }
+            }
+            LispValue cur = form;
+            while (cur instanceof Cons c) {
+                collectMutated(c.car());
+                cur = c.cdr();
+            }
+        }
+    }
+
+    private void collectMutatedBody(LispValue body) {
+        LispValue cur = body;
+        while (cur instanceof Cons c) {
+            collectMutated(c.car());
+            cur = c.cdr();
+        }
+    }
+
+    private void collectMutatedBindings(LispValue bindingsVal) {
+        LispValue cur = bindingsVal;
+        while (cur instanceof Cons c) {
+            LispValue pair = c.car();
+            if (pair instanceof Cons pc) {
+                collectMutated(cadr(pc));
+            }
+            cur = c.cdr();
+        }
+    }
+
+    private void addBindingNames(LispValue bindingsVal, Scope s) {
+        LispValue cur = bindingsVal;
+        while (cur instanceof Cons c) {
+            LispValue pair = c.car();
+            if (pair instanceof Cons pc && pc.car() instanceof LispSymbol sym) {
+                s.names.add(sym.name());
+            }
+            cur = c.cdr();
+        }
+    }
+
+    /** Отметить имя как мутируемое в ближайшем scope'е, где оно объявлено. */
+    private void markMutated(String name) {
+        for (int i = scopes.size() - 1; i >= 0; i--) {
+            if (scopes.get(i).names.contains(name)) {
+                scopes.get(i).mutated.add(name);
+                return;
+            }
+        }
+        // не локальная — глобальная, ничего не делаем (глобальные не боксятся)
+    }
+
+    // ===================== Основной проход =====================
+
+    private IrNode analyzeInner(LispValue form) {
         if (form instanceof LispInteger || form instanceof LispString
                 || form instanceof LispBoolean || form == LispNil.INSTANCE) {
             return new Const(form);
@@ -57,9 +180,10 @@ public final class Analyzer {
 
     private IrNode resolveVar(String name) {
         for (int i = scopes.size() - 1; i >= 0; i--) {
-            if (scopes.get(i).contains(name)) {
+            Scope s = scopes.get(i);
+            if (s.names.contains(name)) {
+                boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
-                boolean boxed = mutated.contains(name);
                 if (isLocal) {
                     return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.LOCAL, name);
                 }
@@ -82,6 +206,7 @@ public final class Analyzer {
                 case "and" -> { return analyzeAnd(cons); }
                 case "or" -> { return analyzeOr(cons); }
                 case "define" -> { return analyzeDefine(cons); }
+                case "set!" -> { return analyzeSetBang(cons); }
                 default -> { /* вызов */ }
             }
         }
@@ -93,15 +218,15 @@ public final class Analyzer {
         LispValue cond = car(rest);
         LispValue then = car(cdr(rest));
         LispValue els = cdr(cdr(rest));
-        IrNode elseNode = els == LispNil.INSTANCE ? null : analyze(car(els));
-        return new If(analyze(cond), analyze(then), elseNode);
+        IrNode elseNode = els == LispNil.INSTANCE ? null : analyzeInner(car(els));
+        return new If(analyzeInner(cond), analyzeInner(then), elseNode);
     }
 
     private IrNode analyzeBegin(Cons cons) {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
         while (cur instanceof Cons c) {
-            forms.add(analyze(c.car()));
+            forms.add(analyzeInner(c.car()));
             cur = c.cdr();
         }
         return new Begin(forms);
@@ -129,15 +254,19 @@ public final class Analyzer {
             throw new LispSyntaxError("Некорректный список параметров lambda", 0, 0);
         }
 
-        Set<String> newScope = new HashSet<>(params);
-        if (restParam != null) newScope.add(restParam);
+        Scope newScope = new Scope();
+        newScope.names.addAll(params);
+        if (restParam != null) newScope.names.add(restParam);
+        // мутируемые имена для этого scope'а уже отмечены pre-pass'ом?
+        // Нет: pre-pass шёл по исходной форме и создавал свои Scope'ы.
+        // Поэтому мутируемые в новом scope'е нужно определить заново здесь.
+        markMutatedInForm(bodyVal, newScope);
+
         scopes.add(newScope);
-
         IrNode body = analyzeBody(bodyVal);
-
         scopes.remove(scopes.size() - 1);
 
-        List<String> captured = collectCaptured(body, newScope);
+        List<String> captured = collectCaptured(body, newScope.names);
         return new Lambda(params, restParam, captured, List.of(), body);
     }
 
@@ -145,17 +274,17 @@ public final class Analyzer {
         LispValue rest = cons.cdr();
         LispValue first = car(rest);
 
-        // Именованный let: (let name ((x 1)) body)
         if (first instanceof LispSymbol letName) {
             LispValue bindingsVal = car(cdr(rest));
             LispValue bodyVal = cdr(cdr(rest));
             return analyzeNamedLet(letName.name(), bindingsVal, bodyVal);
         }
 
-        // Обычный let: (let ((x 1) (y 2)) body)
         List<Let.Binding> bindings = parseBindings(first);
-        Set<String> newScope = new HashSet<>();
-        for (Let.Binding b : bindings) newScope.add(b.name());
+        Scope newScope = new Scope();
+        for (Let.Binding b : bindings) newScope.names.add(b.name());
+        markMutatedInForm(cdr(rest), newScope);
+
         scopes.add(newScope);
         IrNode body = analyzeBody(cdr(rest));
         scopes.remove(scopes.size() - 1);
@@ -164,9 +293,11 @@ public final class Analyzer {
 
     private IrNode analyzeNamedLet(String name, LispValue bindingsVal, LispValue bodyVal) {
         List<Let.Binding> bindings = parseBindings(bindingsVal);
-        Set<String> newScope = new HashSet<>();
-        newScope.add(name);
-        for (Let.Binding b : bindings) newScope.add(b.name());
+        Scope newScope = new Scope();
+        newScope.names.add(name);
+        for (Let.Binding b : bindings) newScope.names.add(b.name());
+        markMutatedInForm(bodyVal, newScope);
+
         scopes.add(newScope);
         IrNode body = analyzeBody(bodyVal);
         scopes.remove(scopes.size() - 1);
@@ -177,7 +308,7 @@ public final class Analyzer {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
         while (cur instanceof Cons c) {
-            forms.add(analyze(c.car()));
+            forms.add(analyzeInner(c.car()));
             cur = c.cdr();
         }
         if (forms.isEmpty()) return new Const(LispBoolean.TRUE);
@@ -192,7 +323,7 @@ public final class Analyzer {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
         while (cur instanceof Cons c) {
-            forms.add(analyze(c.car()));
+            forms.add(analyzeInner(c.car()));
             cur = c.cdr();
         }
         if (forms.isEmpty()) return new Const(LispBoolean.FALSE);
@@ -203,17 +334,26 @@ public final class Analyzer {
         return result;
     }
 
+    private IrNode analyzeCall(Cons cons) {
+        IrNode fn = analyzeInner(cons.car());
+        List<IrNode> args = new ArrayList<>();
+        LispValue cur = cons.cdr();
+        while (cur instanceof Cons c) {
+            args.add(analyzeInner(c.car()));
+            cur = c.cdr();
+        }
+        return new Call(fn, args);
+    }
+
     private IrNode analyzeDefine(Cons cons) {
         LispValue rest = cons.cdr();
         LispValue target = car(rest);
 
-        // (define x value)
         if (target instanceof LispSymbol sym) {
-            LispValue valueForm = car(cdr(cdr(cons))); // третий элемент: (define x value)
-            return new Define(sym.name(), analyze(valueForm));
+            LispValue valueForm = car(cdr(cdr(cons)));
+            return new Define(sym.name(), analyzeInner(valueForm));
         }
 
-        // (define (f x y) body ...)
         if (target instanceof Cons) {
             LispValue fnHead = car(target);
             if (!(fnHead instanceof LispSymbol fnName)) {
@@ -237,35 +377,38 @@ public final class Analyzer {
                 restParam = restSym.name();
             }
 
-            Set<String> newScope = new HashSet<>(params);
-            if (restParam != null) newScope.add(restParam);
+            Scope newScope = new Scope();
+            newScope.names.addAll(params);
+            if (restParam != null) newScope.names.add(restParam);
+            markMutatedInForm(bodyVal, newScope);
+
             scopes.add(newScope);
             IrNode body = analyzeBody(bodyVal);
             scopes.remove(scopes.size() - 1);
 
-            List<String> captured = collectCaptured(body, newScope);
+            List<String> captured = collectCaptured(body, newScope.names);
             return new Define(fnName.name(), new Lambda(params, restParam, captured, List.of(), body));
         }
 
         throw new LispSyntaxError("Некорректная форма define: " + cons, 0, 0);
     }
 
-    private IrNode analyzeCall(Cons cons) {
-        IrNode fn = analyze(cons.car());
-        List<IrNode> args = new ArrayList<>();
-        LispValue cur = cons.cdr();
-        while (cur instanceof Cons c) {
-            args.add(analyze(c.car()));
-            cur = c.cdr();
+    private IrNode analyzeSetBang(Cons cons) {
+        LispValue rest = cons.cdr();
+        LispValue target = car(rest);
+        if (!(target instanceof LispSymbol sym)) {
+            throw new LispSyntaxError("Цель set! должна быть символом: " + target, 0, 0);
         }
-        return new Call(fn, args);
+        IrNode value = analyzeInner(cadr(rest));
+        VarRef ref = (VarRef) resolveVar(sym.name());
+        return new SetBang(ref.scope(), sym.name(), value);
     }
 
     private IrNode analyzeBody(LispValue bodyVal) {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = bodyVal;
         while (cur instanceof Cons c) {
-            forms.add(analyze(c.car()));
+            forms.add(analyzeInner(c.car()));
             cur = c.cdr();
         }
         if (forms.isEmpty()) {
@@ -282,7 +425,7 @@ public final class Analyzer {
             if (!(pair instanceof Cons pc) || !(pc.car() instanceof LispSymbol sym)) {
                 throw new LispSyntaxError("Некорректная привязка let: " + pair, 0, 0);
             }
-            bindings.add(new Let.Binding(sym.name(), analyze(cadr(pc))));
+            bindings.add(new Let.Binding(sym.name(), analyzeInner(cadr(pc))));
             cur = c.cdr();
         }
         return bindings;
@@ -312,8 +455,31 @@ public final class Analyzer {
             collectVarRefs(l.body(), out);
         } else if (node instanceof Lambda l) {
             collectVarRefs(l.body(), out);
+        } else if (node instanceof SetBang s) {
+            collectVarRefs(s.value(), out);
         } else if (node instanceof Define d) {
             collectVarRefs(d.value(), out);
+        }
+    }
+
+    /**
+     * Отметить мутируемые имена в данном scope'е, просматривая форму тела.
+     * Используется в основном проходе, т.к. pre-pass создаёт свои Scope'ы.
+     */
+    private void markMutatedInForm(LispValue form, Scope scope) {
+        if (form instanceof Cons cons) {
+            if (cons.car() instanceof LispSymbol sym && sym.name().equals("set!")) {
+                LispValue target = car(cons.cdr());
+                if (target instanceof LispSymbol t && scope.names.contains(t.name())) {
+                    scope.mutated.add(t.name());
+                }
+                return;
+            }
+            LispValue cur = form;
+            while (cur instanceof Cons c) {
+                markMutatedInForm(c.car(), scope);
+                cur = c.cdr();
+            }
         }
     }
 
@@ -329,5 +495,11 @@ public final class Analyzer {
 
     private static LispValue cadr(LispValue v) {
         return car(cdr(v));
+    }
+
+    /** Scope — множество локальных имён и подмножество мутируемых. */
+    private static final class Scope {
+        final Set<String> names = new HashSet<>();
+        final Set<String> mutated = new HashSet<>();
     }
 }
