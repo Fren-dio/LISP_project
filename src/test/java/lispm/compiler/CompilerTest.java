@@ -19,81 +19,133 @@ class CompilerTest {
     private final LispClassLoader loader = new LispClassLoader();
     private final Environment env = Environment.withPrimitives();
 
-    /**
-     * Скомпилировать и выполнить выражение.
-     * Имя класса — уникальное (по счётчику), чтобы тесты не конфликтовали.
-     */
-    private Object eval(String src, String simpleName) throws Exception {
+    /** Полный конвейер: текст → parse → analyze → compile → load → eval. */
+    private Object eval(String src) throws Exception {
         LispValue form = new Parser(new Tokenizer(src).tokenize()).parseAll().get(0);
         IrNode ir = new Analyzer().analyze(form);
-        String internal = "lispm/gen/" + simpleName;
-        String binary = "lispm.gen." + simpleName;
-        byte[] bytes = Compiler.compile(ir, internal);
-        Class<?> cls = loader.define(binary, bytes);
-        Method m = cls.getMethod("eval", Environment.class);
+        Compiler.CompiledProgram prog = Compiler.compile(ir);
+        Class<?> main = load(prog);
+        Method m = main.getMethod("eval", Environment.class);
         return m.invoke(null, env);
+    }
+
+    private Class<?> load(Compiler.CompiledProgram prog) {
+        Class<?> main = null;
+        for (Compiler.ClassBytes cb : prog.classes()) {
+            Class<?> c = loader.define(cb.dotName(), cb.bytes());
+            if (cb.dotName().equals(prog.mainClassName())) {
+                main = c;
+            }
+        }
+        assertNotNull(main, "главный класс не найден среди " + prog.classes().size());
+        return main;
     }
 
     @Test
     void constInteger() throws Exception {
-        assertEquals(new LispInteger(42), eval("42", "TestConst"));
+        assertEquals(new LispInteger(42), eval("42"));
+    }
+
+    @Test
+    void constString() throws Exception {
+        Object r = eval("\"hi\"");
+        assertEquals("hi", r.toString().replace("\"", ""));
+    }
+
+    @Test
+    void quote() throws Exception {
+        Object r = eval("(quote (1 2 3))");
+        assertNotNull(r);
+        assertEquals("(1 2 3)", r.toString());
     }
 
     @Test
     void ifTrueBranch() throws Exception {
-        assertEquals(new LispInteger(2), eval("(if 1 2 3)", "TestIf1"));
+        assertEquals(new LispInteger(2), eval("(if 1 2 3)"));
     }
 
     @Test
-    void ifNilIsTruthy() throws Exception {
-        // в Scheme только #f — ложь; () — истина
-        assertEquals(new LispInteger(2), eval("(if () 2 3)", "TestIf2"));
+    void ifFalseBranch() throws Exception {
+        // () — это не #f, истина в Scheme → ветка then
+        assertEquals(new LispInteger(2), eval("(if () 2 3)"));
     }
 
     @Test
-    void ifWithoutElseReturnsNil() throws Exception {
-        // (if 1 2) → 2; (if () 2) → 2
-        assertEquals(new LispInteger(2), eval("(if () 2)", "TestIf3"));
+    void ifWithoutElse() throws Exception {
+        // (if 1 2) — ветка then
+        assertEquals(new LispInteger(2), eval("(if 1 2)"));
     }
 
     @Test
     void beginReturnsLast() throws Exception {
-        assertEquals(new LispInteger(3), eval("(begin 1 2 3)", "TestBegin"));
+        assertEquals(new LispInteger(3), eval("(begin 1 2 3)"));
     }
 
     @Test
     void callPlus() throws Exception {
-        // (+ 1 2) — "+" зарегистрирован в env.withPrimitives()
-        LispValue form = new Parser(new Tokenizer("(+ 1 2)").tokenize()).parseAll().get(0);
-        IrNode ir = new Analyzer().analyze(form);
-        byte[] bytes = Compiler.compile(ir, "lispm/gen/TestCallPlus");
-        Class<?> cls = loader.define("lispm.gen.TestCallPlus", bytes);
-        Method m = cls.getMethod("eval", Environment.class);
-        assertEquals(new LispInteger(3), m.invoke(null, env));
+        assertEquals(new LispInteger(3), eval("(+ 1 2)"));
     }
 
     @Test
     void callNested() throws Exception {
-        // (+ 1 (+ 2 3)) → 6
-        LispValue form = new Parser(new Tokenizer("(+ 1 (+ 2 3))").tokenize()).parseAll().get(0);
-        IrNode ir = new Analyzer().analyze(form);
-        byte[] bytes = Compiler.compile(ir, "lispm/gen/TestCallNested");
-        Class<?> cls = loader.define("lispm.gen.TestCallNested", bytes);
-        Method m = cls.getMethod("eval", Environment.class);
-        assertEquals(new LispInteger(6), m.invoke(null, env));
+        assertEquals(new LispInteger(6), eval("(+ 1 (+ 2 3))"));
+    }
+
+    @Test
+    void callDisplay() throws Exception {
+        // display возвращает #t (заглушка), главное — не падает
+        assertDoesNotThrow(() -> eval("(display 42)"));
     }
 
     @Test
     void defineVariableThenLookup() throws Exception {
-        // (define x 42) — потом в том же env проверим, что x есть
         Environment localEnv = Environment.withPrimitives();
         LispValue form = new Parser(new Tokenizer("(define x 42)").tokenize()).parseAll().get(0);
         IrNode ir = new Analyzer().analyze(form);
-        byte[] bytes = Compiler.compile(ir, "lispm/gen/TestDefine");
-        Class<?> cls = loader.define("lispm.gen.TestDefine", bytes);
-        Method m = cls.getMethod("eval", Environment.class);
+        Compiler.CompiledProgram prog = Compiler.compile(ir);
+        Class<?> main = load(prog);
+        Method m = main.getMethod("eval", Environment.class);
         Object result = m.invoke(null, localEnv);
         assertEquals(new LispInteger(42), result);
         assertEquals(new LispInteger(42), localEnv.lookup("x"));
+    }
+
+    @Test
+    void lambdaSimpleCall() throws Exception {
+        // ((lambda (x) (+ x 1)) 41) → 42
+        assertEquals(new LispInteger(42), eval("((lambda (x) (+ x 1)) 41)"));
+    }
+
+    @Test
+    void lambdaTwoParams() throws Exception {
+        // ((lambda (x y) (+ x y)) 20 22) → 42
+        assertEquals(new LispInteger(42), eval("((lambda (x y) (+ x y)) 20 22)"));
+    }
+
+    @Test
+    void lambdaWithRest() throws Exception {
+        // ((lambda (x . rest) x) 1 2 3) → 1
+        assertEquals(new LispInteger(1), eval("((lambda (x . rest) x) 1 2 3)"));
+    }
+
+    @Test
+    void defineFunctionThenCall() throws Exception {
+        // (define (f x) (+ x 1)) затем (f 41) — но каждый eval компилирует
+        // отдельный класс, поэтому определяем и вызываем в одном выражении:
+        // (begin (define (f x) (+ x 1)) (f 41)) → 42
+        assertEquals(new LispInteger(42),
+                eval("(begin (define (f x) (+ x 1)) (f 41))"));
+    }
+
+    @Test
+    void lambdaArityError() throws Exception {
+        // ((lambda (x y) (+ x y)) 1) — мало аргументов → LispArityError
+        Exception e = assertThrows(Exception.class,
+                () -> eval("((lambda (x y) (+ x y)) 1)"));
+        // InvocationTargetException оборачивает LispArityError
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
+        assertTrue(cause.getClass().getSimpleName().contains("Arity")
+                        || cause.getMessage().contains("аргумент"),
+                "ожидалась ошибка арности, получено: " + cause);
     }
 }
