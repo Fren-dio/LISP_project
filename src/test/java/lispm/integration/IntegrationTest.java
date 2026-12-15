@@ -1,5 +1,6 @@
 package lispm.integration;
 
+import lispm.runtime.LispBoolean;
 import lispm.runtime.LispInteger;
 import lispm.runtime.LispNil;
 import lispm.runtime.error.LispError;
@@ -70,32 +71,11 @@ class IntegrationTest {
                 ((my-or e) e)
                 ((my-or e1 e2 ...) (if e1 e1 (my-or e2 ...)))))
             """);
-        assertEquals(lispm.runtime.LispBoolean.FALSE, lisp.eval("(my-or)"));
+        assertEquals(LispBoolean.FALSE, lisp.eval("(my-or)"));
         assertEquals(i(1), lisp.eval("(my-or 1)"));
         assertEquals(i(1), lisp.eval("(my-or 1 2 3)"));
         assertEquals(i(2), lisp.eval("(my-or #f 2 3)"));
         assertEquals(i(3), lisp.eval("(my-or #f #f 3)"));
-    }
-
-    @Test
-    void preludeMacros() {
-        assertEquals(i(2), lisp.eval("(cond (#f 1) (#t 2) (else 3))"));
-        assertEquals(i(3), lisp.eval("(cond (#f 1) (#f 2) (else 3))"));
-        assertEquals(i(5), lisp.eval("(when #t 5)"));
-        assertEquals(LispNil.INSTANCE, lisp.eval("(when #f 5)"));
-        assertEquals(LispNil.INSTANCE, lisp.eval("(unless #t 5)"));
-        assertEquals(i(5), lisp.eval("(unless #f 5)"));
-        assertEquals(i(3), lisp.eval("(let* ((x 1) (y (+ x 1)) (z (+ y 1))) z)"));
-    }
-
-    @Test
-    void preludeFunctions() {
-        assertEquals(i(1), lisp.eval("(car (list 1 2 3))"));
-        assertEquals(i(1), lisp.eval("(car (append (list 1 2) (list 3 4)))"));
-        assertEquals(i(3), lisp.eval("(length (list 1 2 3))"));
-        assertEquals(i(2), lisp.eval("(cadr (list 1 2 3))"));
-        assertEquals(i(1), lisp.eval("(car (map (lambda (x) (* x x)) (list 1 2 3)))"));
-        assertEquals(i(9), lisp.eval("(cadr (cdr (map (lambda (x) (* x x)) (list 1 2 3))))"));
     }
 
     @Test
@@ -141,5 +121,43 @@ class IntegrationTest {
 
         Throwable t6 = lisp.evalExpectingError("nope");
         assertInstanceOf(LispUndefinedVariable.class, t6);
+    }
+
+    @Test
+    void preludeMacros() {
+        assertEquals(i(2), lisp.eval("(cond (#f 1) (#t 2) (else 3))"));
+        assertEquals(i(3), lisp.eval("(cond (#f 1) (#f 2) (else 3))"));
+        assertEquals(i(5), lisp.eval("(when #t 5)"));
+        assertEquals(LispNil.INSTANCE, lisp.eval("(when #f 5)"));
+        assertEquals(LispNil.INSTANCE, lisp.eval("(unless #t 5)"));
+        assertEquals(i(5), lisp.eval("(unless #f 5)"));
+        assertEquals(i(3), lisp.eval("(let* ((x 1) (y (+ x 1)) (z (+ y 1))) z)"));
+    }
+
+    @Test
+    void preludeFunctions() {
+        assertEquals(i(1), lisp.eval("(car (list 1 2 3))"));
+        assertEquals(i(1), lisp.eval("(car (append (list 1 2) (list 3 4)))"));
+        assertEquals(i(3), lisp.eval("(length (list 1 2 3))"));
+        assertEquals(i(2), lisp.eval("(cadr (list 1 2 3))"));
+        assertEquals(i(1), lisp.eval("(car (map (lambda (x) (* x x)) (list 1 2 3)))"));
+        assertEquals(i(9), lisp.eval("(cadr (cdr (map (lambda (x) (* x x)) (list 1 2 3))))"));
+    }
+
+    @Test
+    void orDoesNotDoubleEvaluate() {
+        lisp.eval("(define counter 0)");
+        Object result = lisp.eval(
+                "(or (begin (set! counter (+ counter 1)) #f) 42)");
+        assertEquals(i(42), result);
+        assertEquals(i(1), lisp.eval("counter"));
+    }
+
+    @Test
+    void orReturnsFirstTruthy() {
+        assertEquals(i(1), lisp.eval("(or 1 2 3)"));
+        assertEquals(i(2), lisp.eval("(or #f 2 3)"));
+        assertEquals(i(3), lisp.eval("(or #f #f 3)"));
+        assertEquals(LispBoolean.FALSE, lisp.eval("(or)"));
     }
 }

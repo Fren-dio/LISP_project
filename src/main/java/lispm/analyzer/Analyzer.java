@@ -42,6 +42,8 @@ import java.util.Set;
  *   (let loop ((n v)) body)  ≡  (let ((loop #f)) (set! loop (lambda (n) body)) (loop v))
  * TCO для именованного let не реализуется (отклонение).
  *
+ * or раскрывается через let с gensym-переменной (без двойного вычисления).
+ *
  * Мутируемые переменные (set!) — всегда CAPTURED_BOXED (в Cell).
  */
 public final class Analyzer {
@@ -49,6 +51,9 @@ public final class Analyzer {
     private final List<Scope> scopes = new ArrayList<>();
     private String currentFunctionName = null;
     private final Map<String, SyntaxRules> macroTable;
+
+    /** Счётчик gensym-имён (для or). Сбрасывается в analyze. */
+    private int gensymCounter = 0;
 
     public Analyzer() {
         this(new HashMap<>());
@@ -61,6 +66,7 @@ public final class Analyzer {
     public IrNode analyze(LispValue form) {
         scopes.clear();
         currentFunctionName = null;
+        gensymCounter = 0;
         collectMutated(form);
         scopes.clear();
         currentFunctionName = null;
@@ -100,13 +106,12 @@ public final class Analyzer {
                         LispValue rest = cons.cdr();
                         LispValue first = car(rest);
                         if (first instanceof LispSymbol letName) {
-                            // именованный let: loop мутируема (через set!-трансформацию)
                             LispValue bindingsVal = car(cdr(rest));
                             LispValue bodyVal = cdr(cdr(rest));
                             collectMutatedBindings(bindingsVal);
                             Scope s = new Scope();
                             s.names.add(letName.name());
-                            s.mutated.add(letName.name()); // loop — мутируемая
+                            s.mutated.add(letName.name());
                             addBindingNames(bindingsVal, s);
                             scopes.add(s);
                             collectMutatedBody(bodyVal);
@@ -413,17 +418,6 @@ public final class Analyzer {
         return new Let(bindings, body);
     }
 
-    /**
-     * Именованный let:
-     *   (let loop ((n v1) (acc v2)) body)
-     *   ≡
-     *   (let ((loop #f))
-     *     (set! loop (lambda (n acc) body))
-     *     (loop v1 v2))
-     *
-     * loop — локальная мутируемая (CAPTURED_BOXED, Cell).
-     * TCO для именованного let не реализуется (отклонение).
-     */
     private IrNode analyzeNamedLet(String name, LispValue bindingsVal, LispValue bodyVal) {
         List<String> names = new ArrayList<>();
         List<LispValue> valueForms = new ArrayList<>();
@@ -438,24 +432,19 @@ public final class Analyzer {
             cur = c.cdr();
         }
 
-        // значения привязок вычисляются во внешнем scope'е
         List<IrNode> valueNodes = new ArrayList<>();
         for (LispValue vf : valueForms) {
             valueNodes.add(analyzeInner(vf));
         }
 
-        // scope: name (loop) — мутируемая; names — параметры лямбды
         Scope newScope = new Scope();
         newScope.names.add(name);
-        newScope.mutated.add(name); // loop мутируема (через set!)
+        newScope.mutated.add(name);
         newScope.names.addAll(names);
         markMutatedInForm(bodyVal, newScope);
 
         scopes.add(newScope);
 
-        // тело лямбды: (lambda (names...) body)
-        // Анализируем body в scope, где loop — мутируемая (CAPTURED_BOXED)
-        // и names — локальные параметры.
         Scope lambdaScope = new Scope();
         lambdaScope.names.addAll(names);
         markMutatedInForm(bodyVal, lambdaScope);
@@ -467,14 +456,11 @@ public final class Analyzer {
         List<String> capturedBoxed = collectCapturedBoxed(body, lambdaScope.names);
         Lambda lambda = new Lambda(names, null, captured, capturedBoxed, body);
 
-        // (set! loop lambda)
         SetBang setLoop = new SetBang(VarRef.Scope.CAPTURED_BOXED, name, lambda);
 
-        // (loop v1 v2)
         List<IrNode> callArgs = new ArrayList<>(valueNodes);
         Call call = new Call(new VarRef(VarRef.Scope.CAPTURED_BOXED, name), callArgs);
 
-        // (let ((loop #f)) (set! loop lambda) (loop v1 ...))
         Let.Binding loopBinding = new Let.Binding(name, new Const(LispBoolean.FALSE), true);
         Begin letBody = new Begin(List.of(setLoop, call));
 
@@ -497,6 +483,10 @@ public final class Analyzer {
         return result;
     }
 
+    /**
+     * (or a b c) → (let ((t1 a)) (if t1 t1 (let ((t2 b)) (if t2 t2 c))))
+     * Без двойного вычисления (t1/t2 — gensym-имена).
+     */
     private IrNode analyzeOr(Cons cons) {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
@@ -507,7 +497,14 @@ public final class Analyzer {
         if (forms.isEmpty()) return new Const(LispBoolean.FALSE);
         IrNode result = forms.get(forms.size() - 1);
         for (int i = forms.size() - 2; i >= 0; i--) {
-            result = new If(forms.get(i), forms.get(i), result);
+            String tmp = "or$" + (gensymCounter++);
+            IrNode body = new If(
+                    new VarRef(VarRef.Scope.LOCAL, tmp),
+                    new VarRef(VarRef.Scope.LOCAL, tmp),
+                    result);
+            result = new Let(
+                    List.of(new Let.Binding(tmp, forms.get(i), false)),
+                    body);
         }
         return result;
     }
