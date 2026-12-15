@@ -1,7 +1,6 @@
 package lispm.compiler;
 
 import lispm.analyzer.ir.Lambda;
-import lispm.analyzer.ir.VarRef;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
@@ -19,8 +18,7 @@ import java.util.Map;
  * Поля: env (Environment) + capturedVars (LispValue) + capturedVarsBoxed (Cell).
  * Порядок полей — по контракту: сначала capturedVars, затем capturedVarsBoxed.
  * Конструктор: (Environment env, LispValue... capturedVars, Cell... capturedVarsBoxed).
- * Метод invoke(Object[] args): проверка арности, распаковка args в слоты,
- * тело.
+ * Метод invoke(Object[] args): проверка арности, распаковка args в слоты, тело.
  */
 final class LambdaCompiler implements Opcodes {
 
@@ -90,11 +88,11 @@ final class LambdaCompiler implements Opcodes {
 
         // проверка арности
         Label arityOk = new Label();
-        invoke.visitVarInsn(ALOAD, 1);          // args
+        invoke.visitVarInsn(ALOAD, 1);
         invoke.visitInsn(ARRAYLENGTH);
         if (hasRest) {
             invoke.visitLdcInsn(params);
-            invoke.visitJumpInsn(IF_ICMPGE, arityOk); // args.length >= params
+            invoke.visitJumpInsn(IF_ICMPGE, arityOk);
         } else {
             invoke.visitLdcInsn(params);
             invoke.visitJumpInsn(IF_ICMPEQ, arityOk);
@@ -108,10 +106,8 @@ final class LambdaCompiler implements Opcodes {
         invoke.visitInsn(ATHROW);
         invoke.visitLabel(arityOk);
 
-        // слоты: 0 = this, 1 = args, 2.. = параметры
-        // локальные переменные: имя → слот
+        // локальные слоты: 0 = this, 1 = args, 2.. = параметры
         Map<String, Integer> locals = new HashMap<>();
-        // зарезервируем слот 2 под env? нет: env получаем через this.env
         int nextSlot = 2;
         for (int i = 0; i < params; i++) {
             String name = lambda.params().get(i);
@@ -124,13 +120,11 @@ final class LambdaCompiler implements Opcodes {
             invoke.visitVarInsn(ASTORE, s);
         }
 
-        // rest-аргумент: собрать оставшиеся args в список
+        // rest-аргумент
         if (hasRest) {
             String restName = lambda.restParam();
             int restSlot = nextSlot++;
             locals.put(restName, restSlot);
-            // построить список из args[params..] — вызовем статический хелпер
-            // lispm/runtime/RuntimeSupport.listFromArgs(args, from)
             invoke.visitVarInsn(ALOAD, 1);
             invoke.visitLdcInsn(params);
             invoke.visitMethodInsn(INVOKESTATIC, "lispm/runtime/RuntimeSupport",
@@ -138,9 +132,17 @@ final class LambdaCompiler implements Opcodes {
             invoke.visitVarInsn(ASTORE, restSlot);
         }
 
+        // метка начала тела (для TCO GOTO)
+        Label bodyStart = new Label();
+        invoke.visitLabel(bodyStart);
+
+        // список параметров (в порядке слотов) для TailCall
+        List<String> paramNames = new ArrayList<>(lambda.params());
+        if (hasRest) paramNames.add(lambda.restParam());
+
         // тело: Generator в режиме замыкания
         Generator bodyGen = new Generator(invoke, internal, locals, true,
-            captured, capturedBoxed, classes, nextSlot);
+                captured, capturedBoxed, classes, nextSlot, bodyStart, paramNames);
         bodyGen.emit(lambda.body());
         invoke.visitInsn(ARETURN);
 

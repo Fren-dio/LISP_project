@@ -33,8 +33,6 @@ import java.util.Set;
  * let (обычный и именованный), define, set!, and, or, вызовы, ссылки на
  * переменные (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL), TCO для
  * хвостовых самовызовов (define / именованный let).
- *
- * Пока не поддерживает: макросы — следующим шагом (B7).
  */
 public final class Analyzer {
 
@@ -174,6 +172,11 @@ public final class Analyzer {
         throw new LispSyntaxError("Не удалось разобрать форму: " + form, 0, 0);
     }
 
+    /**
+     * Проанализировать форму в хвостовой позиции.
+     * Хвостовой if — ветки тоже хвостовые; хвостовой begin — последнее выражение;
+     * вызов текущей функции — TailCall.
+     */
     private IrNode analyzeTail(LispValue form) {
         if (form instanceof Cons cons && cons.car() instanceof LispSymbol sym) {
             String name = sym.name();
@@ -196,6 +199,7 @@ public final class Analyzer {
         return analyzeInner(form);
     }
 
+    /** begin в хвостовой позиции: последнее выражение — хвостовое. */
     private IrNode analyzeBeginTail(Cons cons) {
         List<LispValue> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
@@ -214,15 +218,6 @@ public final class Analyzer {
         return nodes.size() == 1 ? nodes.get(0) : new Begin(nodes);
     }
 
-    /**
-     * Ссылка на переменную.
-     *
-     * Локальная (не захваченная) — всегда LOCAL (JVM local slot), даже если
-     * мутируемая (по контракту: «локальные мутируемые, не попавшие в захват,
-     * — в JVM local slot»).
-     *
-     * Захваченная: мутируемая → CAPTURED_BOXED (Cell), немутируемая → CAPTURED.
-     */
     private IrNode resolveVar(String name) {
         for (int i = scopes.size() - 1; i >= 0; i--) {
             Scope s = scopes.get(i);
@@ -230,8 +225,10 @@ public final class Analyzer {
                 boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
+                    // локальная (не захваченная) — всегда LOCAL, даже если мутируемая
                     return new VarRef(VarRef.Scope.LOCAL, name);
                 }
+                // захваченная: мутируемая → Cell, немутируемая → поле-значение
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
             }
         }
@@ -486,11 +483,30 @@ public final class Analyzer {
         return bindings;
     }
 
+    /**
+     * Захваченные переменные: только те, что объявлены во внешних scope'ах
+     * (не ownScope и не глобальные).
+     * Вызывается ПОСЛЕ выхода из scope лямбды — scopes содержит только внешние.
+     */
     private List<String> collectCaptured(IrNode body, Set<String> ownScope) {
+        Set<String> allRefs = new HashSet<>();
+        collectVarRefs(body, allRefs);
+        allRefs.removeAll(ownScope);
         Set<String> captured = new HashSet<>();
-        collectVarRefs(body, captured);
-        captured.removeAll(ownScope);
+        for (String name : allRefs) {
+            if (isInOuterScope(name)) {
+                captured.add(name);
+            }
+        }
         return new ArrayList<>(captured);
+    }
+
+    /** Объявлено ли имя во внешнем scope'е. */
+    private boolean isInOuterScope(String name) {
+        for (Scope s : scopes) {
+            if (s.names.contains(name)) return true;
+        }
+        return false;
     }
 
     private void collectVarRefs(IrNode node, Set<String> out) {
