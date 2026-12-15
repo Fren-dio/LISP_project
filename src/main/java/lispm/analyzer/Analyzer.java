@@ -32,9 +32,7 @@ import java.util.Set;
  * Поддерживает: константы, quote, if, begin, lambda (с rest-аргументом),
  * let (обычный и именованный), define, set!, and, or, вызовы, ссылки на
  * переменные (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL), TCO для
- * хвостовых самовызовов (define / именованный let / begin / if).
- *
- * Пока не поддерживает: макросы — следующим шагом (B7).
+ * хвостовых самовызовов (define / именованный let).
  */
 public final class Analyzer {
 
@@ -176,7 +174,8 @@ public final class Analyzer {
 
     /**
      * Проанализировать форму в хвостовой позиции.
-     * Хвостовые: if (ветки), begin (последнее), самовызов текущей функции.
+     * Хвостовой if — ветки тоже хвостовые; хвостовой begin — последнее выражение;
+     * вызов текущей функции — TailCall.
      */
     private IrNode analyzeTail(LispValue form) {
         if (form instanceof Cons cons && cons.car() instanceof LispSymbol sym) {
@@ -226,8 +225,10 @@ public final class Analyzer {
                 boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
-                    return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.LOCAL, name);
+                    // локальная (не захваченная) — всегда LOCAL, даже если мутируемая
+                    return new VarRef(VarRef.Scope.LOCAL, name);
                 }
+                // захваченная: мутируемая → Cell, немутируемая → поле-значение
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
             }
         }
@@ -482,11 +483,30 @@ public final class Analyzer {
         return bindings;
     }
 
+    /**
+     * Захваченные переменные: только те, что объявлены во внешних scope'ах
+     * (не ownScope и не глобальные).
+     * Вызывается ПОСЛЕ выхода из scope лямбды — scopes содержит только внешние.
+     */
     private List<String> collectCaptured(IrNode body, Set<String> ownScope) {
+        Set<String> allRefs = new HashSet<>();
+        collectVarRefs(body, allRefs);
+        allRefs.removeAll(ownScope);
         Set<String> captured = new HashSet<>();
-        collectVarRefs(body, captured);
-        captured.removeAll(ownScope);
+        for (String name : allRefs) {
+            if (isInOuterScope(name)) {
+                captured.add(name);
+            }
+        }
         return new ArrayList<>(captured);
+    }
+
+    /** Объявлено ли имя во внешнем scope'е. */
+    private boolean isInOuterScope(String name) {
+        for (Scope s : scopes) {
+            if (s.names.contains(name)) return true;
+        }
+        return false;
     }
 
     private void collectVarRefs(IrNode node, Set<String> out) {
