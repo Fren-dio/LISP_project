@@ -7,6 +7,7 @@ import lispm.analyzer.ir.Define;
 import lispm.analyzer.ir.If;
 import lispm.analyzer.ir.IrNode;
 import lispm.analyzer.ir.Lambda;
+import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Quote;
 import lispm.analyzer.ir.VarRef;
 import lispm.runtime.Cons;
@@ -41,16 +42,18 @@ final class Generator implements Opcodes {
     private final List<String> captured;
     private final List<String> capturedBoxed;
     private final List<Compiler.ClassBytes> classes;
+    /** Следующий свободный JVM-слот (обёртка-массив, чтобы менять из методов). */
+    private final int[] nextSlot;
 
-    // верхний уровень
+    // верхний уровень: слот 0 = env
     Generator(MethodVisitor mv, String className, List<Compiler.ClassBytes> classes) {
-        this(mv, className, new HashMap<>(), false, List.of(), List.of(), classes);
+        this(mv, className, new HashMap<>(), false, List.of(), List.of(), classes, 1);
     }
 
     // внутри замыкания
     Generator(MethodVisitor mv, String className, Map<String, Integer> locals,
               boolean inLambda, List<String> captured, List<String> capturedBoxed,
-              List<Compiler.ClassBytes> classes) {
+              List<Compiler.ClassBytes> classes, int firstFreeSlot) {
         this.mv = mv;
         this.className = className;
         this.locals = locals;
@@ -58,6 +61,7 @@ final class Generator implements Opcodes {
         this.captured = captured;
         this.capturedBoxed = capturedBoxed;
         this.classes = classes;
+        this.nextSlot = new int[]{firstFreeSlot};
     }
 
     void emit(IrNode node) {
@@ -77,6 +81,8 @@ final class Generator implements Opcodes {
             emitDefine(d);
         } else if (node instanceof Lambda l) {
             emitLambda(l);
+        } else if (node instanceof Let l) {
+            emitLet(l);
         } else {
             throw new UnsupportedOperationException(
                     "Generator: пока не поддерживается " + node.getClass().getSimpleName());
@@ -264,20 +270,13 @@ final class Generator implements Opcodes {
     // ---- lambda ----
 
     private void emitLambda(Lambda l) {
-        // 1. скомпилировать класс замыкания (он добавится в classes)
         String lambdaInternal = LambdaCompiler.compile(l, classes);
 
-        // 2. создать экземпляр: NEW LambdaN; DUP; <env>; <captured...>; INVOKESPECIAL
         mv.visitTypeInsn(NEW, lambdaInternal);
         mv.visitInsn(DUP);
 
         loadEnv();
 
-        // загрузить захваченные (в порядке Analyzer'а — capturedVars, затем capturedVarsBoxed)
-        // На этом шаге захват ещё не генерируется (Analyzer пока возвращает пустые
-        // capturedVars — см. примечание). Загружаем то, что есть.
-        // ⚠️ Захват переменных из внешнего scope'а требует доступа к locals/полям
-        // текущего Generator'а — см. emitCapturedRef ниже.
         for (String c : l.capturedVars()) {
             emitCapturedRef(c, false);
         }
@@ -296,27 +295,14 @@ final class Generator implements Opcodes {
     }
 
     /**
-     * Загрузить значение захваченной переменной c из текущего контекста:
-     * - если c — локальная в текущем замыкании/функции → ALOAD slot (или Cell.value)
-     * - если c — захваченная текущего замыкания → this.cap$c / this.capbox$c.value
-     * - если c — глобальная → env.lookup(c)
+     * Загрузить значение захваченной переменной name из текущего контекста.
      */
     private void emitCapturedRef(String name, boolean boxed) {
-        // локальная?
         Integer slot = locals.get(name);
         if (slot != null) {
-            if (boxed) {
-                // локальная мутируемая — она в Cell? На этом шаге локальные
-                // мутируемые не боксятся (см. примечание). Пока — ALOAD slot.
-                // ⚠️ Уточним, когда Analyzer начнёт возвращать CAPTURED_BOXED
-                // для локальных. Сейчас — просто значение.
-                mv.visitVarInsn(ALOAD, slot);
-            } else {
-                mv.visitVarInsn(ALOAD, slot);
-            }
+            mv.visitVarInsn(ALOAD, slot);
             return;
         }
-        // захваченная текущего замыкания?
         if (inLambda && captured.contains(name)) {
             mv.visitVarInsn(ALOAD, 0);
             mv.visitFieldInsn(GETFIELD, className, "cap$" + name,
@@ -329,10 +315,27 @@ final class Generator implements Opcodes {
                     "Llispm/runtime/Cell;");
             return;
         }
-        // глобальная
         loadEnv();
         mv.visitLdcInsn(name);
         mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
                 "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
+    }
+
+    // ---- let ----
+
+    private void emitLet(Let node) {
+        Map<String, Integer> savedLocals = new HashMap<>(locals);
+
+        for (Let.Binding b : node.bindings()) {
+            emit(b.value());
+            int slot = nextSlot[0]++;
+            mv.visitVarInsn(ASTORE, slot);
+            locals.put(b.name(), slot);
+        }
+
+        emit(node.body());
+
+        locals.clear();
+        locals.putAll(savedLocals);
     }
 }

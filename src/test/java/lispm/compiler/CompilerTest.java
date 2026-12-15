@@ -148,4 +148,24 @@ class CompilerTest {
                         || cause.getMessage().contains("аргумент"),
                 "ожидалась ошибка арности, получено: " + cause);
     }
+
+    @Test
+    void letSimple() throws Exception {
+        LispValue form = new Parser(new Tokenizer("(let ((x 1)) x)").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        Compiler.CompiledProgram prog = Compiler.compile(ir, "lispm/gen/TestLet");
+        Class<?> cls = load(prog);
+        Method m = cls.getMethod("eval", Environment.class);
+        assertEquals(new LispInteger(1), m.invoke(null, env));
+    }
+
+    @Test
+    void letTwoBindings() throws Exception {
+        LispValue form = new Parser(new Tokenizer("(let ((x 1) (y 2)) (+ x y))").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        Compiler.CompiledProgram prog = Compiler.compile(ir, "lispm/gen/TestLet2");
+        Class<?> cls = load(prog);
+        Method m = cls.getMethod("eval", Environment.class);
+        assertEquals(new LispInteger(3), m.invoke(null, env));
+    }
 }

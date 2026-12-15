@@ -140,7 +140,7 @@ final class LambdaCompiler implements Opcodes {
 
         // тело: Generator в режиме замыкания
         Generator bodyGen = new Generator(invoke, internal, locals, true,
-                captured, capturedBoxed, classes);
+            captured, capturedBoxed, classes, nextSlot);
         bodyGen.emit(lambda.body());
         invoke.visitInsn(ARETURN);
 
