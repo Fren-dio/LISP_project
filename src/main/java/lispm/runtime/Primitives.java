@@ -1,5 +1,7 @@
 package lispm.runtime;
 
+import lispm.runtime.error.LispError;
+import lispm.runtime.error.LispRaise;
 import lispm.runtime.error.LispTypeException;
 
 import java.util.HashMap;
@@ -22,6 +24,7 @@ public final class Primitives {
         registerComparisons(m);
         registerPredicates(m);
         registerIO(m);
+        registerExceptions(m);
         return m;
     }
 
@@ -119,13 +122,11 @@ public final class Primitives {
                 LispBoolean.of(args[0] == LispBoolean.FALSE)));
     }
 
-    // ---- ввод/вывод ----
+    // ---- вывод ----
 
     private static void registerIO(Map<String, LispFunction> m) {
         m.put("display", new Primitive("display", 1, args -> {
             Object v = args[0];
-            // display в Scheme выводит строку без кавычек, прочие значения — как есть.
-            // Возврат unspecified; пока возвращаем #t как заглушку.
             if (v instanceof LispString s) {
                 System.out.print(s.value());
             } else {
@@ -137,6 +138,22 @@ public final class Primitives {
         m.put("newline", new Primitive("newline", 0, args -> {
             System.out.println();
             return LispBoolean.TRUE;
+        }));
+    }
+
+    // ---- исключения ----
+
+    private static void registerExceptions(Map<String, LispFunction> m) {
+        // (error "сообщение") — ошибка с сообщением
+        m.put("error", new Primitive("error", 1, args -> {
+            Object msg = args[0];
+            String text = (msg instanceof LispString s) ? s.value() : String.valueOf(msg);
+            throw new LispError(text, msg);
+        }));
+
+        // (raise obj) — бросить произвольный объект
+        m.put("raise", new Primitive("raise", 1, args -> {
+            throw new LispRaise(args[0]);
         }));
     }
 
