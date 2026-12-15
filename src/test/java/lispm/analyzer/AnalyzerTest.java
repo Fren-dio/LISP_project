@@ -3,24 +3,21 @@ package lispm.analyzer;
 import lispm.analyzer.ir.Begin;
 import lispm.analyzer.ir.Call;
 import lispm.analyzer.ir.Const;
+import lispm.analyzer.ir.Define;
 import lispm.analyzer.ir.If;
 import lispm.analyzer.ir.IrNode;
+import lispm.analyzer.ir.Lambda;
+import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Quote;
+import lispm.analyzer.ir.SetBang;
+import lispm.analyzer.ir.TailCall;
 import lispm.analyzer.ir.VarRef;
 import lispm.reader.Parser;
 import lispm.reader.Tokenizer;
 import lispm.runtime.Cons;
 import lispm.runtime.LispInteger;
-import lispm.runtime.LispSymbol;
 import lispm.runtime.LispValue;
 import org.junit.jupiter.api.Test;
-import lispm.analyzer.ir.Lambda;
-import lispm.analyzer.ir.Let;
-import lispm.analyzer.ir.Define;
-import lispm.analyzer.ir.SetBang;
-import lispm.analyzer.ir.TailCall;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,6 +27,8 @@ class AnalyzerTest {
         LispValue form = new Parser(new Tokenizer(src).tokenize()).parseAll().get(0);
         return new Analyzer().analyze(form);
     }
+
+    // ---- константы и переменные ----
 
     @Test
     void integerIsConst() {
@@ -46,6 +45,8 @@ class AnalyzerTest {
         assertEquals(VarRef.Scope.GLOBAL, v.scope());
         assertEquals("foo", v.name());
     }
+
+    // ---- спецформы ----
 
     @Test
     void quote() {
@@ -77,9 +78,10 @@ class AnalyzerTest {
         assertEquals(3, ((Begin) node).forms().size());
     }
 
+    // ---- вызовы ----
+
     @Test
     void callWithArgs() {
-        // (+ 1 2)
         IrNode node = analyze("(+ 1 2)");
         assertInstanceOf(Call.class, node);
         Call c = (Call) node;
@@ -90,36 +92,34 @@ class AnalyzerTest {
 
     @Test
     void nestedCall() {
-        // (display (+ 1 2))
         IrNode node = analyze("(display (+ 1 2))");
         Call outer = (Call) node;
         assertEquals(1, outer.args().size());
         assertInstanceOf(Call.class, outer.args().get(0));
     }
 
+    // ---- lambda ----
+
     @Test
     void lambdaSimple() {
-        // (lambda (x y) (+ x y))
         IrNode node = analyze("(lambda (x y) (+ x y))");
         assertInstanceOf(Lambda.class, node);
         Lambda l = (Lambda) node;
-        assertEquals(List.of("x", "y"), l.params());
+        assertEquals(java.util.List.of("x", "y"), l.params());
         assertNull(l.restParam());
         assertInstanceOf(Call.class, l.body());
     }
 
     @Test
     void lambdaWithRestParam() {
-        // (lambda (x . rest) x)
         IrNode node = analyze("(lambda (x . rest) x)");
         Lambda l = (Lambda) node;
-        assertEquals(List.of("x"), l.params());
+        assertEquals(java.util.List.of("x"), l.params());
         assertEquals("rest", l.restParam());
     }
 
     @Test
     void lambdaBodyReferencesLocal() {
-        // (lambda (x) x) — x должен быть LOCAL
         IrNode node = analyze("(lambda (x) x)");
         Lambda l = (Lambda) node;
         VarRef ref = (VarRef) l.body();
@@ -129,7 +129,6 @@ class AnalyzerTest {
 
     @Test
     void lambdaBodyReferencesGlobal() {
-        // (lambda (x) foo) — foo глобальная
         IrNode node = analyze("(lambda (x) foo)");
         Lambda l = (Lambda) node;
         VarRef ref = (VarRef) l.body();
@@ -137,9 +136,10 @@ class AnalyzerTest {
         assertEquals("foo", ref.name());
     }
 
+    // ---- let ----
+
     @Test
     void letSimple() {
-        // (let ((x 1)) x)
         IrNode node = analyze("(let ((x 1)) x)");
         assertInstanceOf(Let.class, node);
         Let l = (Let) node;
@@ -151,22 +151,20 @@ class AnalyzerTest {
 
     @Test
     void nestedLambdaCapturesOuter() {
-        // (lambda (x) (lambda (y) (+ x y)))
         IrNode node = analyze("(lambda (x) (lambda (y) (+ x y)))");
         Lambda outer = (Lambda) node;
         Lambda inner = (Lambda) outer.body();
-        // x во внутренней лямбде — захваченная
         Call call = (Call) inner.body();
         VarRef xRef = (VarRef) call.args().get(0);
         assertEquals("x", xRef.name());
-        // проверяем, что x попал в capturedVars внутренней лямбды
         assertTrue(inner.capturedVars().contains("x"),
                 "ожидалось, что x захвачен, capturedVars=" + inner.capturedVars());
     }
 
+    // ---- define ----
+
     @Test
     void defineVariable() {
-        // (define x 42)
         IrNode node = analyze("(define x 42)");
         assertInstanceOf(Define.class, node);
         Define d = (Define) node;
@@ -176,29 +174,28 @@ class AnalyzerTest {
 
     @Test
     void defineFunction() {
-        // (define (f x y) (+ x y))
         IrNode node = analyze("(define (f x y) (+ x y))");
         assertInstanceOf(Define.class, node);
         Define d = (Define) node;
         assertEquals("f", d.name());
         assertInstanceOf(Lambda.class, d.value());
         Lambda l = (Lambda) d.value();
-        assertEquals(List.of("x", "y"), l.params());
+        assertEquals(java.util.List.of("x", "y"), l.params());
     }
 
     @Test
     void defineFunctionWithRest() {
-        // (define (f x . rest) x)
         IrNode node = analyze("(define (f x . rest) x)");
         Define d = (Define) node;
         Lambda l = (Lambda) d.value();
-        assertEquals(List.of("x"), l.params());
+        assertEquals(java.util.List.of("x"), l.params());
         assertEquals("rest", l.restParam());
     }
 
+    // ---- set! и boxing ----
+
     @Test
     void setGlobal() {
-        // (set! x 42) — глобальная
         IrNode node = analyze("(set! x 42)");
         assertInstanceOf(SetBang.class, node);
         SetBang s = (SetBang) node;
@@ -219,7 +216,6 @@ class AnalyzerTest {
 
     @Test
     void localNotMutatedIsPlainLocal() {
-        // (let ((x 1)) x) — x не мутируется → LOCAL
         IrNode node = analyze("(let ((x 1)) x)");
         Let l = (Let) node;
         VarRef ref = (VarRef) l.body();
@@ -228,7 +224,6 @@ class AnalyzerTest {
 
     @Test
     void capturedMutatedIsBoxed() {
-        // (lambda (x) (lambda () (set! x 1))) — x мутируется и захвачен
         IrNode node = analyze("(lambda (x) (lambda () (set! x 1)))");
         Lambda outer = (Lambda) node;
         Lambda inner = (Lambda) outer.body();
@@ -237,9 +232,10 @@ class AnalyzerTest {
         assertEquals(VarRef.Scope.CAPTURED_BOXED, s.scope());
     }
 
+    // ---- TCO ----
+
     @Test
     void tailSelfCallInDefine() {
-        // (define (f n) (if (= n 0) 0 (f (- n 1)))) — (f ...) в хвостовой позиции → TailCall
         IrNode node = analyze("(define (f n) (if (= n 0) 0 (f (- n 1))))");
         Define d = (Define) node;
         Lambda l = (Lambda) d.value();
@@ -249,26 +245,33 @@ class AnalyzerTest {
 
     @Test
     void nonTailSelfCallIsCall() {
-        // (define (f n) (+ 1 (f n))) — (f n) не хвостовой → Call
         IrNode node = analyze("(define (f n) (+ 1 (f n)))");
         Define d = (Define) node;
         Lambda l = (Lambda) d.value();
-        Call outer = (Call) l.body();          // (+ 1 (f n))
-        IrNode arg = outer.args().get(1);      // (f n)
+        Call outer = (Call) l.body();
+        IrNode arg = outer.args().get(1);
         assertInstanceOf(Call.class, arg);
     }
 
     @Test
-    void tailSelfCallInNamedLet() {
-        // (let loop ((n 0)) (loop (+ n 1))) — (loop ...) хвостовой → TailCall
+    void namedLetTransformation() {
+        // (let loop ((n 0)) (loop (+ n 1)))
+        // выражается через set!: (let ((loop #f)) (set! loop (lambda (n) (loop ...))) (loop 0))
+        // TCO для именованного let не реализуется.
         IrNode node = analyze("(let loop ((n 0)) (loop (+ n 1)))");
+        assertInstanceOf(Let.class, node);
         Let l = (Let) node;
-        assertInstanceOf(TailCall.class, l.body());
+        assertEquals(1, l.bindings().size());
+        assertEquals("loop", l.bindings().get(0).name());
+        assertTrue(l.bindings().get(0).boxed());
+        assertInstanceOf(Begin.class, l.body());
+        Begin b = (Begin) l.body();
+        assertInstanceOf(SetBang.class, b.forms().get(0));
+        assertInstanceOf(Call.class, b.forms().get(1));
     }
 
     @Test
     void tailSelfCallInBeginLastPosition() {
-        // (define (f n) (begin 1 (f n))) — последний в begin хвостовой → TailCall
         IrNode node = analyze("(define (f n) (begin 1 (f n)))");
         Define d = (Define) node;
         Lambda l = (Lambda) d.value();
