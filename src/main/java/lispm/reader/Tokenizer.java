@@ -2,6 +2,7 @@ package lispm.reader;
 
 import lispm.reader.Token.Position;
 import lispm.reader.Token.TokenType;
+import lispm.runtime.error.LispSyntaxError;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -10,8 +11,7 @@ import java.util.List;
  * Лексический анализатор: превращает текст в список токенов.
  *
  * Пробелы и комментарии (; до конца строки) пропускаются.
- * Ошибки синтаксиса сообщаются через {@link RuntimeException}
- * (позже заменим на LispSyntaxError с позицией — см. CONTRACT.md).
+ * Ошибки синтаксиса сообщаются через {@link LispSyntaxError} с позицией.
  */
 public final class Tokenizer {
 
@@ -51,7 +51,7 @@ public final class Tokenizer {
         if (isSymbolStart(c)) {
             return readSymbol(start);
         }
-        throw new RuntimeException("Неожиданный символ '" + c + "' в позиции " + start);
+        throw new LispSyntaxError("Неожиданный символ '" + c + "'", start.line(), start.column());
     }
 
     private Token readString(Position start) {
@@ -73,7 +73,7 @@ public final class Tokenizer {
             }
         }
         if (isAtEnd()) {
-            throw new RuntimeException("Незакрытая строка, начатая в позиции " + start);
+            throw new LispSyntaxError("Незакрытая строка", start.line(), start.column());
         }
         advance(); // закрывающая "
         return new Token(TokenType.STRING, sb.toString(), start);
