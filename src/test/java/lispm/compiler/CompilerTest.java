@@ -60,4 +60,26 @@ class CompilerTest {
     void beginReturnsLast() throws Exception {
         assertEquals(new LispInteger(3), eval("(begin 1 2 3)", "TestBegin"));
     }
+
+    @Test
+    void callPlus() throws Exception {
+        // (+ 1 2) — "+" зарегистрирован в env.withPrimitives()
+        LispValue form = new Parser(new Tokenizer("(+ 1 2)").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        byte[] bytes = Compiler.compile(ir, "lispm/gen/TestCallPlus");
+        Class<?> cls = loader.define("lispm.gen.TestCallPlus", bytes);
+        Method m = cls.getMethod("eval", Environment.class);
+        assertEquals(new LispInteger(3), m.invoke(null, env));
+    }
+
+    @Test
+    void callNested() throws Exception {
+        // (+ 1 (+ 2 3)) → 6
+        LispValue form = new Parser(new Tokenizer("(+ 1 (+ 2 3))").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        byte[] bytes = Compiler.compile(ir, "lispm/gen/TestCallNested");
+        Class<?> cls = loader.define("lispm.gen.TestCallNested", bytes);
+        Method m = cls.getMethod("eval", Environment.class);
+        assertEquals(new LispInteger(6), m.invoke(null, env));
+    }
 }
