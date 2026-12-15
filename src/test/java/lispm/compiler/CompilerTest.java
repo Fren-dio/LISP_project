@@ -19,10 +19,11 @@ class CompilerTest {
     private final LispClassLoader loader = new LispClassLoader();
     private final Environment env = Environment.withPrimitives();
 
-    /** Загрузить все классы из CompiledProgram; вернуть главный класс. */
+    /** Загрузить все классы из CompiledProgram (с верификацией байт-кода); вернуть главный. */
     private Class<?> load(Compiler.CompiledProgram prog) {
         Class<?> main = null;
         for (Compiler.ClassBytes cb : prog.classes()) {
+            BytecodeVerifier.verify(cb.bytes(), cb.dotName());
             Class<?> c = loader.define(cb.dotName(), cb.bytes());
             if (cb.dotName().equals(prog.mainClassName())) {
                 main = c;
@@ -83,13 +84,11 @@ class CompilerTest {
 
     @Test
     void lambdaSimple() throws Exception {
-        // ((lambda (x) (+ x 1)) 41) → 42
         assertEquals(new LispInteger(42), eval("((lambda (x) (+ x 1)) 41)", env));
     }
 
     @Test
     void lambdaWithRest() throws Exception {
-        // ((lambda (x . rest) x) 1 2 3) → 1
         assertEquals(new LispInteger(1), eval("((lambda (x . rest) x) 1 2 3)", env));
     }
 
@@ -123,5 +122,27 @@ class CompilerTest {
         assertTrue(localEnv.isDefined("loop"), "loop должен быть определён");
         Object result = eval("(loop 100000)", localEnv);
         assertEquals(new LispInteger(0), result);
+    }
+
+    @Test
+    void javapOnDumpedClass(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        // компилируем (+ 1 2) и дампим
+        LispValue form = new Parser(new Tokenizer("(+ 1 2)").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        Compiler.CompiledProgram prog = Compiler.compile(ir, "lispm/gen/JavapTest");
+        for (Compiler.ClassBytes cb : prog.classes()) {
+            java.nio.file.Path file = tmp.resolve(cb.dotName().replace('.', '/') + ".class");
+            java.nio.file.Files.createDirectories(file.getParent());
+            java.nio.file.Files.write(file, cb.bytes());
+        }
+        // запускаем javap -c на главном классе
+        Process p = new ProcessBuilder("javap", "-c",
+                "-cp", tmp.toString(), prog.mainClassName())
+                .redirectErrorStream(true)
+                .start();
+        String output = new String(p.getInputStream().readAllBytes());
+        int exit = p.waitFor();
+        assertEquals(0, exit, "javap упал: " + output);
+        assertTrue(output.contains("eval"), "javap должен показать метод eval:\n" + output);
     }
 }
