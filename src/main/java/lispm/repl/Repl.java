@@ -20,6 +20,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * REPL: цикл read → analyze → compile → load → invoke → print.
+ * Ошибки компиляции и выполнения перехватываются, печатаются, цикл продолжается.
+ */
 public final class Repl {
 
     private final Environment env;
@@ -28,15 +32,19 @@ public final class Repl {
     private final Map<String, SyntaxRules> macroTable = new HashMap<>();
 
     public Repl() {
-        this(Environment.withPrimitives(), new LispClassLoader(), System.out);
+        this(Environment.withPrimitives(),
+                new LispClassLoader(),
+                System.out);
     }
 
     public Repl(Environment env, LispClassLoader loader, PrintStream out) {
         this.env = env;
         this.loader = loader;
         this.out = out;
+        Prelude.load(env, macroTable, loader);
     }
 
+    /** Запустить цикл на стандартном вводе. */
     public void run() {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
         out.println("Lisp REPL. Введите выражение (пустая строка — выход).");
@@ -54,7 +62,8 @@ public final class Repl {
                 return;
             }
             try {
-                out.println(evalLine(line));
+                Object result = evalLine(line);
+                out.println(result);
             } catch (LispException e) {
                 out.println("Lisp error: " + e.getMessage());
             } catch (Exception e) {
@@ -63,6 +72,7 @@ public final class Repl {
         }
     }
 
+    /** Выполнить одну строку и вернуть результат. */
     public Object evalLine(String line) throws Exception {
         List<LispValue> forms = new Parser(new Tokenizer(line).tokenize()).parseAll();
         Object last = null;
@@ -72,13 +82,16 @@ public final class Repl {
         return last;
     }
 
+    /** Выполнить одну форму. */
     public Object evalForm(LispValue form) throws Exception {
         IrNode ir = new Analyzer(macroTable).analyze(form);
         Compiler.CompiledProgram prog = Compiler.compile(ir);
         Class<?> main = null;
         for (Compiler.ClassBytes cb : prog.classes()) {
             Class<?> c = loader.define(cb.dotName(), cb.bytes());
-            if (cb.dotName().equals(prog.mainClassName())) main = c;
+            if (cb.dotName().equals(prog.mainClassName())) {
+                main = c;
+            }
         }
         Method m = main.getMethod("eval", Environment.class);
         return m.invoke(null, env);

@@ -8,6 +8,7 @@ import lispm.loader.LispClassLoader;
 import lispm.macros.SyntaxRules;
 import lispm.reader.Parser;
 import lispm.reader.Tokenizer;
+import lispm.repl.Prelude;
 import lispm.runtime.LispValue;
 
 import java.lang.reflect.InvocationTargetException;
@@ -16,6 +17,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Вспомогательный класс для интеграционных тестов:
+ * выполнить строку на Lisp → получить результат или исключение.
+ *
+ * Каждый экземпляр держит своё Environment (с примитивами), свой ClassLoader
+ * и свою таблицу макросов; prelude.scm загружается в конструкторе.
+ */
 public final class LispTestHelper {
 
     private final Environment env;
@@ -25,8 +33,10 @@ public final class LispTestHelper {
     public LispTestHelper() {
         this.env = Environment.withPrimitives();
         this.loader = new LispClassLoader();
+        Prelude.load(env, macroTable, loader);
     }
 
+    /** Выполнить строку (возможно, несколько форм) и вернуть результат последней. */
     public Object eval(String source) {
         try {
             List<LispValue> forms = new Parser(new Tokenizer(source).tokenize()).parseAll();
@@ -42,6 +52,7 @@ public final class LispTestHelper {
         }
     }
 
+    /** Выполнить строку, ожидая исключение. Возвращает выброшенное. */
     public Throwable evalExpectingError(String source) {
         try {
             eval(source);
@@ -57,7 +68,9 @@ public final class LispTestHelper {
         Class<?> main = null;
         for (Compiler.ClassBytes cb : prog.classes()) {
             Class<?> c = loader.define(cb.dotName(), cb.bytes());
-            if (cb.dotName().equals(prog.mainClassName())) main = c;
+            if (cb.dotName().equals(prog.mainClassName())) {
+                main = c;
+            }
         }
         Method m = main.getMethod("eval", Environment.class);
         try {
