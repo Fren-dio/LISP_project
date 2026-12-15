@@ -3,6 +3,7 @@ package lispm.compiler;
 import lispm.analyzer.ir.Begin;
 import lispm.analyzer.ir.Call;
 import lispm.analyzer.ir.Const;
+import lispm.analyzer.ir.Define;
 import lispm.analyzer.ir.If;
 import lispm.analyzer.ir.IrNode;
 import lispm.analyzer.ir.Quote;
@@ -47,6 +48,8 @@ final class Generator implements Opcodes {
             emitBegin(b);
         } else if (node instanceof Call c) {
             emitCall(c);
+        } else if (node instanceof Define d) {
+            emitDefine(d);
         } else {
             throw new UnsupportedOperationException(
                     "Generator: пока не поддерживается " + node.getClass().getSimpleName());
@@ -102,8 +105,7 @@ final class Generator implements Opcodes {
             throw new UnsupportedOperationException(
                     "Generator: VarRef scope " + v.scope() + " пока не поддерживается");
         }
-        // env.lookup(name) — env это ALOAD 0 (первый параметр eval)
-        mv.visitVarInsn(ALOAD, 0);
+        mv.visitVarInsn(ALOAD, 0); // env (первый параметр eval)
         mv.visitLdcInsn(v.name());
         mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
                 "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
@@ -116,7 +118,6 @@ final class Generator implements Opcodes {
         Label endLabel = new Label();
 
         emit(node.cond());
-        // ложь в Scheme — только #f
         mv.visitFieldInsn(GETSTATIC, "lispm/runtime/LispBoolean", "FALSE",
                 "Llispm/runtime/LispBoolean;");
         mv.visitJumpInsn(IF_ACMPEQ, elseLabel);
@@ -147,12 +148,11 @@ final class Generator implements Opcodes {
         }
     }
 
-    // ---- вызов функции ----
+    // ---- call ----
 
     private void emitCall(Call node) {
         emit(node.fn());                       // Object (fn)
 
-        // проверка instanceof LispFunction
         mv.visitInsn(DUP);
         mv.visitTypeInsn(INSTANCEOF, "lispm/runtime/LispFunction");
         Label ok = new Label();
@@ -168,19 +168,33 @@ final class Generator implements Opcodes {
         mv.visitLabel(ok);
         mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispFunction");
 
-        // собираем Object[] args
         List<IrNode> args = node.args();
         mv.visitLdcInsn(args.size());
         mv.visitTypeInsn(ANEWARRAY, "java/lang/Object");
         for (int i = 0; i < args.size(); i++) {
             mv.visitInsn(DUP);
             mv.visitLdcInsn(i);
-            emit(args.get(i));                 // Object
+            emit(args.get(i));
             mv.visitInsn(AASTORE);
         }
 
-        // invoke(args)
         mv.visitMethodInsn(INVOKEINTERFACE, "lispm/runtime/LispFunction",
                 "invoke", "([Ljava/lang/Object;)Ljava/lang/Object;", true);
+    }
+
+    // ---- define ----
+
+    private void emitDefine(Define node) {
+        mv.visitVarInsn(ALOAD, 0);                 // env
+        mv.visitLdcInsn(node.name());              // name
+        emit(node.value());                        // value (Object)
+        mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispValue");
+        mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                "define", "(Ljava/lang/String;Llispm/runtime/LispValue;)V", false);
+        // вернуть значение через lookup
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitLdcInsn(node.name());
+        mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
     }
 }

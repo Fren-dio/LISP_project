@@ -82,4 +82,18 @@ class CompilerTest {
         Method m = cls.getMethod("eval", Environment.class);
         assertEquals(new LispInteger(6), m.invoke(null, env));
     }
+
+    @Test
+    void defineVariableThenLookup() throws Exception {
+        // (define x 42) — потом в том же env проверим, что x есть
+        Environment localEnv = Environment.withPrimitives();
+        LispValue form = new Parser(new Tokenizer("(define x 42)").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        byte[] bytes = Compiler.compile(ir, "lispm/gen/TestDefine");
+        Class<?> cls = loader.define("lispm.gen.TestDefine", bytes);
+        Method m = cls.getMethod("eval", Environment.class);
+        Object result = m.invoke(null, localEnv);
+        assertEquals(new LispInteger(42), result);
+        assertEquals(new LispInteger(42), localEnv.lookup("x"));
+    }
 }
