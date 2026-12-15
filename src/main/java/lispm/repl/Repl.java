@@ -1,0 +1,94 @@
+package lispm.repl;
+
+import lispm.analyzer.Analyzer;
+import lispm.analyzer.ir.IrNode;
+import lispm.compiler.Compiler;
+import lispm.env.Environment;
+import lispm.loader.LispClassLoader;
+import lispm.reader.Parser;
+import lispm.reader.Tokenizer;
+import lispm.runtime.LispValue;
+import lispm.runtime.error.LispException;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
+import java.lang.reflect.Method;
+import java.util.List;
+
+/**
+ * REPL: цикл read → analyze → compile → load → invoke → print.
+ * Ошибки компиляции и выполнения перехватываются, печатаются, цикл продолжается.
+ */
+public final class Repl {
+
+    private final Environment env;
+    private final LispClassLoader loader;
+    private final PrintStream out;
+
+    public Repl() {
+        this(Environment.withPrimitives(),
+                new LispClassLoader(),
+                System.out);
+    }
+
+    public Repl(Environment env, LispClassLoader loader, PrintStream out) {
+        this.env = env;
+        this.loader = loader;
+        this.out = out;
+    }
+
+    /** Запустить цикл на стандартном вводе. */
+    public void run() {
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
+        out.println("Lisp REPL. Введите выражение (пустая строка — выход).");
+        while (true) {
+            out.print("> ");
+            out.flush();
+            String line;
+            try {
+                line = in.readLine();
+            } catch (IOException e) {
+                out.println("Ошибка ввода: " + e.getMessage());
+                return;
+            }
+            if (line == null || line.isBlank()) {
+                return;
+            }
+            try {
+                Object result = evalLine(line);
+                out.println(result);
+            } catch (LispException e) {
+                out.println("Lisp error: " + e.getMessage());
+            } catch (Exception e) {
+                out.println("Error: " + e.getMessage());
+            }
+        }
+    }
+
+    /** Выполнить одну строку и вернуть результат. */
+    public Object evalLine(String line) throws Exception {
+        List<LispValue> forms = new Parser(new Tokenizer(line).tokenize()).parseAll();
+        Object last = null;
+        for (LispValue form : forms) {
+            last = evalForm(form);
+        }
+        return last;
+    }
+
+    /** Выполнить одну форму. */
+    public Object evalForm(LispValue form) throws Exception {
+        IrNode ir = new Analyzer().analyze(form);
+        Compiler.CompiledProgram prog = Compiler.compile(ir);
+        Class<?> main = null;
+        for (Compiler.ClassBytes cb : prog.classes()) {
+            Class<?> c = loader.define(cb.dotName(), cb.bytes());
+            if (cb.dotName().equals(prog.mainClassName())) {
+                main = c;
+            }
+        }
+        Method m = main.getMethod("eval", Environment.class);
+        return m.invoke(null, env);
+    }
+}
