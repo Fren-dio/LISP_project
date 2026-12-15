@@ -100,4 +100,14 @@ class ParserTest {
     void quoteWithoutExpressionThrows() {
         assertThrows(LispSyntaxError.class, () -> parse("'"));
     }
+
+    @Test
+    void dottedPairInParams() {
+        LispValue v = parseOne("(x . rest)");
+        // ожидаем Cons(x, rest), а не список из трёх элементов (x, ., rest)
+        assertInstanceOf(Cons.class, v);
+        Cons c = (Cons) v;
+        assertEquals(new LispSymbol("x"), c.car());
+        assertEquals(new LispSymbol("rest"), c.cdr());
+    }
 }

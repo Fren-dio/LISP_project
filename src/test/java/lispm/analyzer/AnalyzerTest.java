@@ -14,6 +14,8 @@ import lispm.runtime.LispInteger;
 import lispm.runtime.LispSymbol;
 import lispm.runtime.LispValue;
 import org.junit.jupiter.api.Test;
+import lispm.analyzer.ir.Lambda;
+import lispm.analyzer.ir.Let;
 
 import java.util.List;
 
@@ -90,5 +92,72 @@ class AnalyzerTest {
         Call outer = (Call) node;
         assertEquals(1, outer.args().size());
         assertInstanceOf(Call.class, outer.args().get(0));
+    }
+
+    @Test
+    void lambdaSimple() {
+        // (lambda (x y) (+ x y))
+        IrNode node = analyze("(lambda (x y) (+ x y))");
+        assertInstanceOf(Lambda.class, node);
+        Lambda l = (Lambda) node;
+        assertEquals(List.of("x", "y"), l.params());
+        assertNull(l.restParam());
+        assertInstanceOf(Call.class, l.body());
+    }
+
+    @Test
+    void lambdaWithRestParam() {
+        // (lambda (x . rest) x)
+        IrNode node = analyze("(lambda (x . rest) x)");
+        Lambda l = (Lambda) node;
+        assertEquals(List.of("x"), l.params());
+        assertEquals("rest", l.restParam());
+    }
+
+    @Test
+    void lambdaBodyReferencesLocal() {
+        // (lambda (x) x) — x должен быть LOCAL
+        IrNode node = analyze("(lambda (x) x)");
+        Lambda l = (Lambda) node;
+        VarRef ref = (VarRef) l.body();
+        assertEquals(VarRef.Scope.LOCAL, ref.scope());
+        assertEquals("x", ref.name());
+    }
+
+    @Test
+    void lambdaBodyReferencesGlobal() {
+        // (lambda (x) foo) — foo глобальная
+        IrNode node = analyze("(lambda (x) foo)");
+        Lambda l = (Lambda) node;
+        VarRef ref = (VarRef) l.body();
+        assertEquals(VarRef.Scope.GLOBAL, ref.scope());
+        assertEquals("foo", ref.name());
+    }
+
+    @Test
+    void letSimple() {
+        // (let ((x 1)) x)
+        IrNode node = analyze("(let ((x 1)) x)");
+        assertInstanceOf(Let.class, node);
+        Let l = (Let) node;
+        assertEquals(1, l.bindings().size());
+        assertEquals("x", l.bindings().get(0).name());
+        VarRef ref = (VarRef) l.body();
+        assertEquals(VarRef.Scope.LOCAL, ref.scope());
+    }
+
+    @Test
+    void nestedLambdaCapturesOuter() {
+        // (lambda (x) (lambda (y) (+ x y)))
+        IrNode node = analyze("(lambda (x) (lambda (y) (+ x y)))");
+        Lambda outer = (Lambda) node;
+        Lambda inner = (Lambda) outer.body();
+        // x во внутренней лямбде — захваченная
+        Call call = (Call) inner.body();
+        VarRef xRef = (VarRef) call.args().get(0);
+        assertEquals("x", xRef.name());
+        // проверяем, что x попал в capturedVars внутренней лямбды
+        assertTrue(inner.capturedVars().contains("x"),
+                "ожидалось, что x захвачен, capturedVars=" + inner.capturedVars());
     }
 }
