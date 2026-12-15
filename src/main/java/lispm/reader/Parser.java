@@ -15,7 +15,8 @@ import java.util.List;
 /**
  * Парсер S-выражений: список токенов → список LispValue.
  *
- * Поддерживает: числа, символы, строки, списки, quote-сахар ('x → (quote x)).
+ * Поддерживает: числа, символы, строки, списки, dotted pairs (x . y),
+ * quote-сахар ('x → (quote x)).
  * Комментарии и пробелы уже отфильтрованы токенизатором.
  */
 public final class Parser {
@@ -44,8 +45,10 @@ public final class Parser {
             case SYMBOL -> { advance(); yield new LispSymbol(t.text()); }
             case LPAREN -> parseList();
             case QUOTE -> parseQuote();
-            case RPAREN -> throw new LispSyntaxError("Лишняя закрывающая скобка", t.position().line(), t.position().column());
-            case EOF -> throw new LispSyntaxError("Неожиданный конец ввода", t.position().line(), t.position().column());
+            case RPAREN -> throw new LispSyntaxError("Лишняя закрывающая скобка",
+                    t.position().line(), t.position().column());
+            case EOF -> throw new LispSyntaxError("Неожиданный конец ввода",
+                    t.position().line(), t.position().column());
         };
     }
 
@@ -53,13 +56,31 @@ public final class Parser {
         Token open = advance(); // (
         List<LispValue> elements = new ArrayList<>();
         while (!isAtEnd() && peek().type() != TokenType.RPAREN) {
+            if (isDot(peek())) {
+                advance(); // съедаем "."
+                if (isAtEnd() || peek().type() == TokenType.RPAREN) {
+                    throw new LispSyntaxError("Ожидалось выражение после '.'",
+                            peek().position().line(), peek().position().column());
+                }
+                LispValue tail = parseExpr();
+                if (isAtEnd() || peek().type() != TokenType.RPAREN) {
+                    throw new LispSyntaxError("После dotted pair ожидалась ')'",
+                            peek().position().line(), peek().position().column());
+                }
+                advance(); // )
+                LispValue result = tail;
+                for (int i = elements.size() - 1; i >= 0; i--) {
+                    result = new Cons(elements.get(i), result);
+                }
+                return result;
+            }
             elements.add(parseExpr());
         }
         if (isAtEnd()) {
-            throw new LispSyntaxError("Незакрытая скобка", open.position().line(), open.position().column());
+            throw new LispSyntaxError("Незакрытая скобка",
+                    open.position().line(), open.position().column());
         }
         advance(); // )
-        // Собираем список справа налево: (1 2 3) → Cons(1, Cons(2, Cons(3, nil)))
         LispValue result = LispNil.INSTANCE;
         for (int i = elements.size() - 1; i >= 0; i--) {
             result = new Cons(elements.get(i), result);
@@ -70,11 +91,16 @@ public final class Parser {
     private LispValue parseQuote() {
         Token q = advance(); // '
         if (isAtEnd()) {
-            throw new LispSyntaxError("Ожидалось выражение после '", q.position().line(), q.position().column());
+            throw new LispSyntaxError("Ожидалось выражение после '",
+                    q.position().line(), q.position().column());
         }
         LispValue inner = parseExpr();
         // 'x → (quote x)
         return new Cons(new LispSymbol("quote"), new Cons(inner, LispNil.INSTANCE));
+    }
+
+    private static boolean isDot(Token t) {
+        return t.type() == TokenType.SYMBOL && t.text().equals(".");
     }
 
     private boolean isAtEnd() {
