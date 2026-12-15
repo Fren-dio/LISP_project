@@ -1,12 +1,17 @@
 package lispm.runtime;
 
+import lispm.runtime.error.JavaException;
 import lispm.runtime.error.LispArityError;
+import lispm.runtime.error.LispException;
 
 import java.util.function.Function;
 
 /**
  * Примитив — функция, реализованная на Java.
  * Хранит имя, ожидаемую арность (или -1 для переменной) и обработчик.
+ *
+ * Lisp-исключения (LispException) пробрасываются как есть;
+ * прочие RuntimeException оборачиваются в JavaException (см. CONTRACT.md, B6).
  */
 public final class Primitive implements LispFunction {
     private final String name;
@@ -29,7 +34,13 @@ public final class Primitive implements LispFunction {
             throw new LispArityError(name + ": ожидалось " + arity
                     + " аргумент(ов), получено " + args.length);
         }
-        return handler.apply(args);
+        try {
+            return handler.apply(args);
+        } catch (LispException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new JavaException(e);
+        }
     }
 
     @Override

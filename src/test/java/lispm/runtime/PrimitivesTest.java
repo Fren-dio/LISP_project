@@ -3,6 +3,9 @@ package lispm.runtime;
 import lispm.runtime.error.LispArityError;
 import lispm.runtime.error.LispTypeException;
 import org.junit.jupiter.api.Test;
+import lispm.runtime.error.LispError;
+import lispm.runtime.error.LispRaise;
+import lispm.runtime.error.JavaException;
 
 import java.util.Map;
 
@@ -87,5 +90,31 @@ class PrimitivesTest {
     void displayAndNewlineDoNotThrow() {
         assertDoesNotThrow(() -> call("display", new LispString("hi")));
         assertDoesNotThrow(() -> call("newline"));
+    }
+
+    @Test
+    void errorThrowsLispError() {
+        LispError e = assertThrows(LispError.class, () -> call("error", new LispString("boom")));
+        assertTrue(e.getMessage().contains("boom"));
+        assertEquals(new LispString("boom"), e.value());
+    }
+
+    @Test
+    void raiseThrowsLispRaise() {
+        LispRaise e = assertThrows(LispRaise.class, () -> call("raise", i(42)));
+        assertEquals(i(42), e.value());
+    }
+
+    @Test
+    void javaExceptionIsWrapped() {
+        // car от числа бросает LispTypeException (это LispException) — не оборачивается
+        assertThrows(LispTypeException.class, () -> call("car", i(5)));
+        // А вот если примитив бросает NPE/ArithmeticException — обернётся в JavaException.
+        // Проверим на делении на ноль: у нас там LispTypeException, так что
+        // проверим JavaException напрямую через примитив, который бросает Java-ошибку.
+        Primitive boom = new Primitive("boom", 0, args -> { throw new IllegalStateException("java boom"); });
+        JavaException e = assertThrows(JavaException.class, () -> boom.invoke(new Object[0]));
+        assertTrue(e.getMessage().contains("java boom"));
+        assertInstanceOf(IllegalStateException.class, e.cause());
     }
 }
