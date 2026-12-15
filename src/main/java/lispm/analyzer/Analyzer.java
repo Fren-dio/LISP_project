@@ -36,8 +36,11 @@ import java.util.Set;
  * Поддерживает: константы, quote, if, begin, lambda (с rest-аргументом),
  * let (обычный и именованный), define, set!, and, or, вызовы, ссылки на
  * переменные (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL), TCO для
- * хвостовых самовызовов (define / именованный let), define-syntax и
- * раскрытие макросов syntax-rules.
+ * хвостовых самовызовов (define / именованный let), define-syntax и раскрытие
+ * макросов.
+ *
+ * Мутируемые переменные (set!) — всегда CAPTURED_BOXED (в Cell), даже локальные.
+ * Это гарантирует корректный захват мутируемой локальной в замыкание.
  */
 public final class Analyzer {
 
@@ -47,7 +50,7 @@ public final class Analyzer {
     /** Имя текущей функции (для TCO); null — не в функции. */
     private String currentFunctionName = null;
 
-    /** Таблица макросов (define-syntax); передаётся снаружи, живёт между формами. */
+    /** Таблица макросов (define-syntax). */
     private final Map<String, SyntaxRules> macroTable;
 
     public Analyzer() {
@@ -191,16 +194,6 @@ public final class Analyzer {
     private IrNode analyzeTail(LispValue form) {
         if (form instanceof Cons cons && cons.car() instanceof LispSymbol sym) {
             String name = sym.name();
-
-            // раскрытие макроса в хвостовой позиции — раскрыть и проанализировать заново
-            SyntaxRules rules = macroTable.get(name);
-            if (rules != null) {
-                LispValue expanded = MacroExpander.expand(cons, rules);
-                if (expanded != null) {
-                    return analyzeTail(expanded);
-                }
-            }
-
             if (name.equals("if")) {
                 return analyzeIf(cons, true);
             }
@@ -220,24 +213,6 @@ public final class Analyzer {
         return analyzeInner(form);
     }
 
-    private IrNode analyzeBeginTail(Cons cons) {
-        List<LispValue> forms = new ArrayList<>();
-        LispValue cur = cons.cdr();
-        while (cur instanceof Cons c) {
-            forms.add(c.car());
-            cur = c.cdr();
-        }
-        if (forms.isEmpty()) {
-            return new Begin(List.of());
-        }
-        List<IrNode> nodes = new ArrayList<>();
-        for (int i = 0; i < forms.size() - 1; i++) {
-            nodes.add(analyzeInner(forms.get(i)));
-        }
-        nodes.add(analyzeTail(forms.get(forms.size() - 1)));
-        return nodes.size() == 1 ? nodes.get(0) : new Begin(nodes);
-    }
-
     private IrNode resolveVar(String name) {
         for (int i = scopes.size() - 1; i >= 0; i--) {
             Scope s = scopes.get(i);
@@ -245,8 +220,10 @@ public final class Analyzer {
                 boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
-                    return new VarRef(VarRef.Scope.LOCAL, name);
+                    // мутируемая локальная → CAPTURED_BOXED (Cell в слоте)
+                    return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.LOCAL, name);
                 }
+                // захваченная: мутируемая → CAPTURED_BOXED, немутируемая → CAPTURED
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
             }
         }
@@ -258,12 +235,10 @@ public final class Analyzer {
         if (head instanceof LispSymbol sym) {
             String name = sym.name();
 
-            // define-syntax
             if (name.equals("define-syntax")) {
                 return analyzeDefineSyntax(cons);
             }
 
-            // раскрытие макроса
             SyntaxRules rules = macroTable.get(name);
             if (rules != null) {
                 LispValue expanded = MacroExpander.expand(cons, rules);
@@ -301,7 +276,6 @@ public final class Analyzer {
             throw new LispSyntaxError("Ожидалось (syntax-rules ...)", 0, 0);
         }
 
-        // (syntax-rules (literals...) (pattern template)...)
         LispValue literalsVal = car(rulesCons.cdr());
         List<String> literals = new ArrayList<>();
         LispValue lcur = literalsVal;
@@ -345,6 +319,24 @@ public final class Analyzer {
         return new Begin(forms);
     }
 
+    private IrNode analyzeBeginTail(Cons cons) {
+        List<LispValue> forms = new ArrayList<>();
+        LispValue cur = cons.cdr();
+        while (cur instanceof Cons c) {
+            forms.add(c.car());
+            cur = c.cdr();
+        }
+        if (forms.isEmpty()) {
+            return new Begin(List.of());
+        }
+        List<IrNode> nodes = new ArrayList<>();
+        for (int i = 0; i < forms.size() - 1; i++) {
+            nodes.add(analyzeInner(forms.get(i)));
+        }
+        nodes.add(analyzeTail(forms.get(forms.size() - 1)));
+        return nodes.size() == 1 ? nodes.get(0) : new Begin(nodes);
+    }
+
     private IrNode analyzeLambda(Cons cons) {
         LispValue paramsVal = car(cons.cdr());
         LispValue bodyVal = cdr(cons.cdr());
@@ -377,7 +369,8 @@ public final class Analyzer {
         scopes.remove(scopes.size() - 1);
 
         List<String> captured = collectCaptured(body, newScope.names);
-        return new Lambda(params, restParam, captured, List.of(), body);
+        List<String> capturedBoxed = collectCapturedBoxed(body, newScope.names);
+        return new Lambda(params, restParam, captured, capturedBoxed, body);
     }
 
     private IrNode analyzeLet(Cons cons) {
@@ -390,10 +383,35 @@ public final class Analyzer {
             return analyzeNamedLet(letName.name(), bindingsVal, bodyVal);
         }
 
-        List<Let.Binding> bindings = parseBindings(first);
+        // Сначала имена и значения привязок (значения — во внешнем scope'е)
+        List<String> names = new ArrayList<>();
+        List<LispValue> valueForms = new ArrayList<>();
+        LispValue cur = first;
+        while (cur instanceof Cons c) {
+            LispValue pair = c.car();
+            if (!(pair instanceof Cons pc) || !(pc.car() instanceof LispSymbol sym)) {
+                throw new LispSyntaxError("Некорректная привязка let: " + pair, 0, 0);
+            }
+            names.add(sym.name());
+            valueForms.add(cadr(pc));
+            cur = c.cdr();
+        }
+
+        // Значения анализируем во внешнем scope'е (до добавления новых имён)
+        List<IrNode> valueNodes = new ArrayList<>();
+        for (LispValue vf : valueForms) {
+            valueNodes.add(analyzeInner(vf));
+        }
+
         Scope newScope = new Scope();
-        for (Let.Binding b : bindings) newScope.names.add(b.name());
+        newScope.names.addAll(names);
         markMutatedInForm(cdr(rest), newScope);
+
+        List<Let.Binding> bindings = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            boolean boxed = newScope.mutated.contains(names.get(i));
+            bindings.add(new Let.Binding(names.get(i), valueNodes.get(i), boxed));
+        }
 
         scopes.add(newScope);
         IrNode body = analyzeBody(cdr(rest));
@@ -402,11 +420,33 @@ public final class Analyzer {
     }
 
     private IrNode analyzeNamedLet(String name, LispValue bindingsVal, LispValue bodyVal) {
-        List<Let.Binding> bindings = parseBindings(bindingsVal);
+        List<String> names = new ArrayList<>();
+        List<LispValue> valueForms = new ArrayList<>();
+        LispValue cur = bindingsVal;
+        while (cur instanceof Cons c) {
+            LispValue pair = c.car();
+            if (!(pair instanceof Cons pc) || !(pc.car() instanceof LispSymbol sym)) {
+                throw new LispSyntaxError("Некорректная привязка let: " + pair, 0, 0);
+            }
+            names.add(sym.name());
+            valueForms.add(cadr(pc));
+            cur = c.cdr();
+        }
+        List<IrNode> valueNodes = new ArrayList<>();
+        for (LispValue vf : valueForms) {
+            valueNodes.add(analyzeInner(vf));
+        }
+
         Scope newScope = new Scope();
         newScope.names.add(name);
-        for (Let.Binding b : bindings) newScope.names.add(b.name());
+        newScope.names.addAll(names);
         markMutatedInForm(bodyVal, newScope);
+
+        List<Let.Binding> bindings = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            boolean boxed = newScope.mutated.contains(names.get(i));
+            bindings.add(new Let.Binding(names.get(i), valueNodes.get(i), boxed));
+        }
 
         scopes.add(newScope);
         String prevFn = currentFunctionName;
@@ -503,7 +543,9 @@ public final class Analyzer {
             scopes.remove(scopes.size() - 1);
 
             List<String> captured = collectCaptured(body, newScope.names);
-            return new Define(fnName.name(), new Lambda(params, restParam, captured, List.of(), body));
+            List<String> capturedBoxed = collectCapturedBoxed(body, newScope.names);
+            return new Define(fnName.name(),
+                    new Lambda(params, restParam, captured, capturedBoxed, body));
         }
 
         throw new LispSyntaxError("Некорректная форма define: " + cons, 0, 0);
@@ -538,20 +580,6 @@ public final class Analyzer {
         return nodes.size() == 1 ? nodes.get(0) : new Begin(nodes);
     }
 
-    private List<Let.Binding> parseBindings(LispValue bindingsVal) {
-        List<Let.Binding> bindings = new ArrayList<>();
-        LispValue cur = bindingsVal;
-        while (cur instanceof Cons c) {
-            LispValue pair = c.car();
-            if (!(pair instanceof Cons pc) || !(pc.car() instanceof LispSymbol sym)) {
-                throw new LispSyntaxError("Некорректная привязка let: " + pair, 0, 0);
-            }
-            bindings.add(new Let.Binding(sym.name(), analyzeInner(cadr(pc))));
-            cur = c.cdr();
-        }
-        return bindings;
-    }
-
     private List<String> collectCaptured(IrNode body, Set<String> ownScope) {
         Set<String> allRefs = new HashSet<>();
         collectVarRefs(body, allRefs);
@@ -565,9 +593,30 @@ public final class Analyzer {
         return new ArrayList<>(captured);
     }
 
+    /** Захваченные, которые мутируемы (CAPTURED_BOXED) — в поля capturedVarsBoxed. */
+    private List<String> collectCapturedBoxed(IrNode body, Set<String> ownScope) {
+        Set<String> allRefs = new HashSet<>();
+        collectVarRefs(body, allRefs);
+        allRefs.removeAll(ownScope);
+        Set<String> boxed = new HashSet<>();
+        for (String name : allRefs) {
+            if (isInOuterScope(name) && isMutatedInOuterScope(name)) {
+                boxed.add(name);
+            }
+        }
+        return new ArrayList<>(boxed);
+    }
+
     private boolean isInOuterScope(String name) {
         for (Scope s : scopes) {
             if (s.names.contains(name)) return true;
+        }
+        return false;
+    }
+
+    private boolean isMutatedInOuterScope(String name) {
+        for (Scope s : scopes) {
+            if (s.names.contains(name)) return s.mutated.contains(name);
         }
         return false;
     }

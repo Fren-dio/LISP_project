@@ -7,37 +7,96 @@
 
 ## Сборка и запуск
 
-    ./gradlew build     # сборка + тесты
-    ./gradlew run       # запуск REPL
+    ./gradlew build        # сборка + тесты
+    ./gradlew test         # только тесты
+    ./gradlew javadoc      # Javadoc
+    ./gradlew installDist  # собрать дистрибутив
+
+Запуск REPL (Gradle `run` не пробрасывает stdin, поэтому — через installDist):
+
+    ./gradlew installDist
+    ./build/install/lisp-jvm/bin/lisp-jvm
 
 Сборка работает из командной строки без IDE.
 
+## Что реализовано
+
+- **Reader**: токенизация и парсинг S-выражений (числа, символы, строки, `#t`/`#f`,
+  списки, dotted pairs, `'` → `quote`, комментарии; ошибки с позицией).
+- **Analyzer**: спецформы `quote`, `if`, `lambda` (с rest), `define`, `set!`,
+  `begin`, `let` (обычный и именованный), `and`, `or`, `define-syntax`;
+  анализ переменных (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL);
+  boxing мутируемых в `Cell`; TCO (хвостовые самовызовы); раскрытие макросов.
+- **Compiler (ASM)**: генерация Java байт-кода для всех IR-узлов;
+  классы замыканий; `GOTO` для хвостовых вызовов.
+- **Runtime**: классы значений (`LispInteger`, `LispString`, `LispBoolean`,
+  `LispSymbol`, `Cons`, `LispNil`, `Cell`, `LispFunction`), примитивы
+  (`cons`, `car`, `cdr`, `+`, `-`, `*`, `/`, `=`, `<`, `>`, `eq?`, `null?`,
+  `pair?`, `not`, `display`, `newline`), исключения (`LispException` и подклассы,
+  `error`/`raise`, `JavaException`), доступ к JVM (`java-static`, `java-new`).
+- **Environment**: глобальное окружение (lookup/define/set).
+- **ClassLoader**: `defineClass` из `byte[]`, опциональный дамп `.class`.
+- **Macros**: `syntax-rules` (эллипсис одного уровня), `define-syntax`.
+- **Prelude** (`prelude.scm`): макросы `cond`, `when`, `unless`, `let*`;
+  функции `list`, `append`, `length`, `map`, `cadr`.
+- **REPL**: цикл read → analyze → compile → load → invoke → print,
+  обработка ошибок.
+
+## Архитектура
+
+Конвейер исполнения одного выражения:
+
+    текст → Tokenizer → Parser → LispValue
+          → Analyzer → IrNode
+          → Compiler → byte[] (классы)
+          → LispClassLoader.defineClass
+          → JVM invoke → результат
+
+Каждое верхнеуровневое выражение компилируется в отдельный класс
+`lispm/gen/ProgramN` с методом `public static Object eval(Environment env)`.
+Вложенные `lambda` компилируются в отдельные классы `lispm/gen/LambdaN`,
+реализующие `LispFunction`.
+
 ## Структура проекта
 
-Пакеты под будущий код создаются по мере работы задач; назначение каждого зафиксировано заранее:
-
     src/main/java/lispm/
-        Main.java          — точка входа
-        reader/            — токенизация и парсинг S-выражений (ошибки с позицией, ' → quote)
-        analyzer/          — спецформы, анализ переменных (захват, boxing в Cell), TCO; подпакет ir/ — промежуточное представление
-        compiler/          — генерация Java байт-кода через ASM
-        runtime/           — классы значений (LispInteger, Symbol, Cons, Cell, ...), примитивы; подпакет error/ — иерархия LispException
-        env/               — Environment: lookup/define
-        loader/            — ClassLoader (defineClass из byte[]), режим дампа .class
-        macros/            — syntax-rules: сопоставление с образцом, подстановка
-        repl/              — цикл read → compile → load → invoke → print
+        Main.java          — точка входа (запуск REPL)
+        reader/            — токенизация и парсинг S-выражений
+        analyzer/          — спецформы, анализ переменных, TCO; ir/ — IR-узлы
+        compiler/          — генерация байт-кода через ASM
+        runtime/           — классы значений, примитивы; error/ — исключения
+        env/               — Environment
+        loader/            — LispClassLoader
+        macros/            — syntax-rules
+        repl/              — REPL и загрузчик prelude
     src/main/resources/
-        prelude.scm        — библиотека на Scheme (cond, when, unless, let*, list, append, length, map, cadr)
-    src/test/java/lispm/   — юнит-тесты по компонентам
-    src/test/java/lispm/integration/ — сквозные интеграционные тесты
-    examples/              — демонстрационные .scm-программы
-    docs/                  — описание архитектуры
+        prelude.scm        — библиотека на Scheme
+    src/test/java/lispm/   — юнит-тесты
+    src/test/java/lispm/integration/ — интеграционные тесты
+    examples/              — демонстрационные .scm
     CONTRACT.md            — контракт интерфейсов между блоками
+
+## Примеры
+
+    > (+ 1 2)
+    3
+    > (define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))
+    > (fact 5)
+    120
+    > (define (make-adder x) (lambda (y) (+ x y)))
+    > ((make-adder 10) 5)
+    15
+    > (cond (#f 1) (#t 2) (else 3))
+    2
+    > (map (lambda (x) (* x x)) (list 1 2 3))
+    (1 4 9)
 
 ## Правила работы в репозитории
 
-- Ветки: `master` — всегда зелёная, защищена (только через MR); ветки задач — `feature/LISP_<номер>-<имя>`, живут не дольше 2–3 дней.
-- Ревью: MR в `master`, ревьюит второй участник, срок ответа — 1 день. Небольшие правки в своей зоне можно мержить без ревью.
-- Зоны ответственности: reader/analyzer/compiler — Настя З.; runtime/env/loader/macros — Настя К.; repl и интеграционные тесты — совместно. Правки в чужой зоне — только через MR и по договорённости.
+- Ветки: `master` — всегда зелёная, защищена (только через MR);
+  ветки задач — `feature/LISP_<номер>-<имя>`.
+- Ревью: MR в `master`, ревьюит второй участник.
+- Зоны ответственности: reader/analyzer/compiler — Настя З.;
+  runtime/env/loader/macros — Настя К.; repl и интеграционные тесты — совместно.
 - Commit messages начинаются с номера задачи: `LISP_A1: ...`.
-- Дампы сгенерированных .class не коммитятся (папка `dumps/` в .gitignore).
+- Дампы сгенерированных `.class` не коммитятся (`dumps/` в `.gitignore`).

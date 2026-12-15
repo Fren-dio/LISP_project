@@ -22,6 +22,7 @@ import java.util.Map;
 
 /**
  * REPL: цикл read → analyze → compile → load → invoke → print.
+ * Поддерживает многострочный ввод (по балансу скобок) и запуск файла (runSource).
  * Ошибки компиляции и выполнения перехватываются, печатаются, цикл продолжается.
  */
 public final class Repl {
@@ -44,12 +45,13 @@ public final class Repl {
         Prelude.load(env, macroTable, loader);
     }
 
-    /** Запустить цикл на стандартном вводе. */
+    /** Запустить интерактивный цикл на стандартном вводе (многострочный). */
     public void run() {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
         out.println("Lisp REPL. Введите выражение (пустая строка — выход).");
+        StringBuilder buffer = new StringBuilder();
         while (true) {
-            out.print("> ");
+            out.print(buffer.length() == 0 ? "> " : "… ");
             out.flush();
             String line;
             try {
@@ -58,12 +60,36 @@ public final class Repl {
                 out.println("Ошибка ввода: " + e.getMessage());
                 return;
             }
-            if (line == null || line.isBlank()) {
+            if (line == null) {
                 return;
             }
+            if (buffer.length() == 0 && line.isBlank()) {
+                return;
+            }
+            buffer.append(line).append('\n');
+            if (isBalanced(buffer.toString())) {
+                String source = buffer.toString();
+                buffer.setLength(0);
+                try {
+                    List<LispValue> forms = new Parser(new Tokenizer(source).tokenize()).parseAll();
+                    for (LispValue form : forms) {
+                        out.println(evalForm(form));
+                    }
+                } catch (LispException e) {
+                    out.println("Lisp error: " + e.getMessage());
+                } catch (Exception e) {
+                    out.println("Error: " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    /** Выполнить весь текст как файл: все формы подряд (результаты не печатаем). */
+    public void runSource(String source) {
+        List<LispValue> forms = new Parser(new Tokenizer(source).tokenize()).parseAll();
+        for (LispValue form : forms) {
             try {
-                Object result = evalLine(line);
-                out.println(result);
+                evalForm(form);
             } catch (LispException e) {
                 out.println("Lisp error: " + e.getMessage());
             } catch (Exception e) {
@@ -72,7 +98,7 @@ public final class Repl {
         }
     }
 
-    /** Выполнить одну строку и вернуть результат. */
+    /** Выполнить одну строку и вернуть результат (для тестов). */
     public Object evalLine(String line) throws Exception {
         List<LispValue> forms = new Parser(new Tokenizer(line).tokenize()).parseAll();
         Object last = null;
@@ -95,5 +121,26 @@ public final class Repl {
         }
         Method m = main.getMethod("eval", Environment.class);
         return m.invoke(null, env);
+    }
+
+    /** Сбалансированы ли скобки (и закрыты ли строки). */
+    private static boolean isBalanced(String s) {
+        int depth = 0;
+        boolean inString = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inString) {
+                if (c == '\\') { i++; continue; }
+                if (c == '"') inString = false;
+            } else {
+                if (c == '"') inString = true;
+                else if (c == '(') depth++;
+                else if (c == ')') depth--;
+                else if (c == ';') {
+                    while (i < s.length() && s.charAt(i) != '\n') i++;
+                }
+            }
+        }
+        return depth <= 0 && !inString;
     }
 }
