@@ -16,6 +16,7 @@ import lispm.runtime.LispValue;
 import org.junit.jupiter.api.Test;
 import lispm.analyzer.ir.Lambda;
 import lispm.analyzer.ir.Let;
+import lispm.analyzer.ir.Define;
 
 import java.util.List;
 
@@ -160,4 +161,37 @@ class AnalyzerTest {
         assertTrue(inner.capturedVars().contains("x"),
                 "ожидалось, что x захвачен, capturedVars=" + inner.capturedVars());
     }
+
+    @Test
+    void defineVariable() {
+        // (define x 42)
+        IrNode node = analyze("(define x 42)");
+        assertInstanceOf(Define.class, node);
+        Define d = (Define) node;
+        assertEquals("x", d.name());
+        assertInstanceOf(Const.class, d.value());
+    }
+
+    @Test
+    void defineFunction() {
+        // (define (f x y) (+ x y))
+        IrNode node = analyze("(define (f x y) (+ x y))");
+        assertInstanceOf(Define.class, node);
+        Define d = (Define) node;
+        assertEquals("f", d.name());
+        assertInstanceOf(Lambda.class, d.value());
+        Lambda l = (Lambda) d.value();
+        assertEquals(List.of("x", "y"), l.params());
+    }
+
+    @Test
+    void defineFunctionWithRest() {
+        // (define (f x . rest) x)
+        IrNode node = analyze("(define (f x . rest) x)");
+        Define d = (Define) node;
+        Lambda l = (Lambda) d.value();
+        assertEquals(List.of("x"), l.params());
+        assertEquals("rest", l.restParam());
+    }
+
 }

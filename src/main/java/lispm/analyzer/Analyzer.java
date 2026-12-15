@@ -3,6 +3,7 @@ package lispm.analyzer;
 import lispm.analyzer.ir.Begin;
 import lispm.analyzer.ir.Call;
 import lispm.analyzer.ir.Const;
+import lispm.analyzer.ir.Define;
 import lispm.analyzer.ir.If;
 import lispm.analyzer.ir.IrNode;
 import lispm.analyzer.ir.Lambda;
@@ -27,10 +28,10 @@ import java.util.Set;
  * Analyzer: S-выражение → IR.
  *
  * Поддерживает: константы, quote, if, begin, lambda (с rest-аргументом),
- * let (в т.ч. именованный), and, or, вызовы, ссылки на переменные
+ * let (в т.ч. именованный), and, or, define, вызовы, ссылки на переменные
  * (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL).
  *
- * Пока не поддерживает: set!, define, TCO, макросы — следующими шагами.
+ * Пока не поддерживает: set!, TCO, макросы — следующими шагами.
  */
 public final class Analyzer {
 
@@ -55,7 +56,6 @@ public final class Analyzer {
     }
 
     private IrNode resolveVar(String name) {
-        // Ищем с самого внутреннего scope'а наружу.
         for (int i = scopes.size() - 1; i >= 0; i--) {
             if (scopes.get(i).contains(name)) {
                 boolean isLocal = (i == scopes.size() - 1);
@@ -81,6 +81,7 @@ public final class Analyzer {
                 case "let" -> { return analyzeLet(cons); }
                 case "and" -> { return analyzeAnd(cons); }
                 case "or" -> { return analyzeOr(cons); }
+                case "define" -> { return analyzeDefine(cons); }
                 default -> { /* вызов */ }
             }
         }
@@ -136,8 +137,6 @@ public final class Analyzer {
 
         scopes.remove(scopes.size() - 1);
 
-        // Захваченные переменные: из внешних scope'ов, которые используются в теле.
-        // На этом шаге capturedVars вычисляем упрощённо — по именам, встречающимся в IR.
         List<String> captured = collectCaptured(body, newScope);
         return new Lambda(params, restParam, captured, List.of(), body);
     }
@@ -171,7 +170,6 @@ public final class Analyzer {
         scopes.add(newScope);
         IrNode body = analyzeBody(bodyVal);
         scopes.remove(scopes.size() - 1);
-        // Именованный let выражаем как let + lambda-самовызов (упрощённо — через Let)
         return new Let(bindings, body);
     }
 
@@ -200,10 +198,56 @@ public final class Analyzer {
         if (forms.isEmpty()) return new Const(LispBoolean.FALSE);
         IrNode result = forms.get(forms.size() - 1);
         for (int i = forms.size() - 2; i >= 0; i--) {
-            // (or a b) → (if a a b) — упрощённо
             result = new If(forms.get(i), forms.get(i), result);
         }
         return result;
+    }
+
+    private IrNode analyzeDefine(Cons cons) {
+        LispValue rest = cons.cdr();
+        LispValue target = car(rest);
+
+        // (define x value)
+        if (target instanceof LispSymbol sym) {
+            LispValue valueForm = car(cdr(cdr(cons))); // третий элемент: (define x value)
+            return new Define(sym.name(), analyze(valueForm));
+        }
+
+        // (define (f x y) body ...)
+        if (target instanceof Cons) {
+            LispValue fnHead = car(target);
+            if (!(fnHead instanceof LispSymbol fnName)) {
+                throw new LispSyntaxError("Имя функции в define должно быть символом", 0, 0);
+            }
+            LispValue paramsVal = cdr(target);
+            LispValue bodyVal = cdr(rest);
+
+            List<String> params = new ArrayList<>();
+            String restParam = null;
+            LispValue p = paramsVal;
+            while (p instanceof Cons c) {
+                if (c.car() instanceof LispSymbol s) {
+                    params.add(s.name());
+                } else {
+                    throw new LispSyntaxError("Параметр define-функции должен быть символом: " + c.car(), 0, 0);
+                }
+                p = c.cdr();
+            }
+            if (p instanceof LispSymbol restSym) {
+                restParam = restSym.name();
+            }
+
+            Set<String> newScope = new HashSet<>(params);
+            if (restParam != null) newScope.add(restParam);
+            scopes.add(newScope);
+            IrNode body = analyzeBody(bodyVal);
+            scopes.remove(scopes.size() - 1);
+
+            List<String> captured = collectCaptured(body, newScope);
+            return new Define(fnName.name(), new Lambda(params, restParam, captured, List.of(), body));
+        }
+
+        throw new LispSyntaxError("Некорректная форма define: " + cons, 0, 0);
     }
 
     private IrNode analyzeCall(Cons cons) {
@@ -245,8 +289,6 @@ public final class Analyzer {
     }
 
     private List<String> collectCaptured(IrNode body, Set<String> ownScope) {
-        // Упрощённо: собираем все имена VarRef в теле, которые не в ownScope
-        // и встречаются во внешних scope'ах.
         Set<String> captured = new HashSet<>();
         collectVarRefs(body, captured);
         captured.removeAll(ownScope);
@@ -270,6 +312,8 @@ public final class Analyzer {
             collectVarRefs(l.body(), out);
         } else if (node instanceof Lambda l) {
             collectVarRefs(l.body(), out);
+        } else if (node instanceof Define d) {
+            collectVarRefs(d.value(), out);
         }
     }
 
