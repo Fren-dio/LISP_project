@@ -22,8 +22,8 @@ import java.util.Map;
 
 /**
  * REPL: цикл read → analyze → compile → load → invoke → print.
- * Поддерживает многострочный ввод (по балансу скобок) и запуск файла (runSource).
  * Ошибки компиляции и выполнения перехватываются, печатаются, цикл продолжается.
+ * Поддерживает многострочный ввод (по балансу скобок).
  */
 public final class Repl {
 
@@ -43,9 +43,10 @@ public final class Repl {
         this.loader = loader;
         this.out = out;
         Prelude.load(env, macroTable, loader);
+        env.define("read", ReadPrimitive.create());
     }
 
-    /** Запустить интерактивный цикл на стандартном вводе (многострочный). */
+    /** Запустить цикл на стандартном вводе. */
     public void run() {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
         out.println("Lisp REPL. Введите выражение (пустая строка — выход).");
@@ -84,7 +85,7 @@ public final class Repl {
         }
     }
 
-    /** Выполнить весь текст как файл: все формы подряд (результаты не печатаем). */
+    /** Выполнить весь текст (как файл): все формы подряд. */
     public void runSource(String source) {
         List<LispValue> forms = new Parser(new Tokenizer(source).tokenize()).parseAll();
         for (LispValue form : forms) {
@@ -98,7 +99,7 @@ public final class Repl {
         }
     }
 
-    /** Выполнить одну строку и вернуть результат (для тестов). */
+    /** Выполнить одну строку и вернуть результат. */
     public Object evalLine(String line) throws Exception {
         List<LispValue> forms = new Parser(new Tokenizer(line).tokenize()).parseAll();
         Object last = null;
