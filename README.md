@@ -17,6 +17,10 @@
     ./gradlew installDist
     ./build/install/lisp-jvm/bin/lisp-jvm
 
+Запуск файла:
+
+    ./gradlew run --args="examples/factorial.scm"
+
 Сборка работает из командной строки без IDE.
 
 ## Что реализовано
@@ -26,21 +30,24 @@
 - **Analyzer**: спецформы `quote`, `if`, `lambda` (с rest), `define`, `set!`,
   `begin`, `let` (обычный и именованный), `and`, `or`, `define-syntax`;
   анализ переменных (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL);
-  boxing мутируемых в `Cell`; TCO (хвостовые самовызовы); раскрытие макросов.
+  boxing мутируемых в `Cell`; TCO (хвостовые самовызовы `define`); раскрытие макросов.
 - **Compiler (ASM)**: генерация Java байт-кода для всех IR-узлов;
   классы замыканий; `GOTO` для хвостовых вызовов.
 - **Runtime**: классы значений (`LispInteger`, `LispString`, `LispBoolean`,
   `LispSymbol`, `Cons`, `LispNil`, `Cell`, `LispFunction`), примитивы
   (`cons`, `car`, `cdr`, `+`, `-`, `*`, `/`, `=`, `<`, `>`, `eq?`, `null?`,
-  `pair?`, `not`, `display`, `newline`), исключения (`LispException` и подклассы,
-  `error`/`raise`, `JavaException`), доступ к JVM (`java-static`, `java-new`).
+  `pair?`, `not`, `display`, `newline`, `read`), исключения (`LispException`
+  и подклассы, `error`/`raise`, `JavaException`), доступ к JVM
+  (`java-static`, `java-new`).
 - **Environment**: глобальное окружение (lookup/define/set).
 - **ClassLoader**: `defineClass` из `byte[]`, опциональный дамп `.class`.
 - **Macros**: `syntax-rules` (эллипсис одного уровня), `define-syntax`.
 - **Prelude** (`prelude.scm`): макросы `cond`, `when`, `unless`, `let*`;
   функции `list`, `append`, `length`, `map`, `cadr`.
 - **REPL**: цикл read → analyze → compile → load → invoke → print,
-  обработка ошибок.
+  многострочный ввод, обработка ошибок.
+- **Проверка байт-кода (A4)**: ASM `CheckClassAdapter` в тестах, `javap -c`
+  на дампе.
 
 ## Архитектура
 
@@ -60,7 +67,7 @@
 ## Структура проекта
 
     src/main/java/lispm/
-        Main.java          — точка входа (запуск REPL)
+        Main.java          — точка входа (REPL или файл)
         reader/            — токенизация и парсинг S-выражений
         analyzer/          — спецформы, анализ переменных, TCO; ir/ — IR-узлы
         compiler/          — генерация байт-кода через ASM
@@ -68,13 +75,30 @@
         env/               — Environment
         loader/            — LispClassLoader
         macros/            — syntax-rules
-        repl/              — REPL и загрузчик prelude
+        repl/              — REPL, загрузчик prelude, read
     src/main/resources/
         prelude.scm        — библиотека на Scheme
     src/test/java/lispm/   — юнит-тесты
     src/test/java/lispm/integration/ — интеграционные тесты
     examples/              — демонстрационные .scm
     CONTRACT.md            — контракт интерфейсов между блоками
+
+## Отклонения от R5RS и ограничения
+
+- Числа — только целые (R5RS §6.2 требует полную числовую башню).
+- Макросы негигиеничны; `define-syntax` только на верхнем уровне
+  (R5RS §4.3 требует гигиеничность и допускает внутренние определения).
+- Эллипсис `...` — только одного уровня; вложенный `... ...` не поддерживается.
+- TCO — только для хвостовых самовызовов `define`. TCO для именованного `let`
+  не реализуется: именованный `let` выражается через `set!`-трансформацию
+  `(let loop ((n v)) body) ≡ (let ((loop #f)) (set! loop (lambda (n) body)) (loop v))`
+  (без `GOTO`).
+- Локальные мутируемые переменные (не захваченные) хранятся в `Cell`
+  (CAPTURED_BOXED), а не в JVM local slot — отклонение от п. 1.5 ТЗ;
+  функционально корректно, но менее эффективно.
+- `or` раскрывается через `if` с возможным двойным вычислением первого
+  аргумента (упрощение).
+- Общая proper tail recursion (R5RS §3.5) не реализуется.
 
 ## Примеры
 
@@ -90,6 +114,9 @@
     2
     > (map (lambda (x) (* x x)) (list 1 2 3))
     (1 4 9)
+
+См. также `examples/`: `factorial.scm`, `lists.scm`, `closures.scm`,
+`macros.scm`, `java-interop.scm`.
 
 ## Правила работы в репозитории
 
