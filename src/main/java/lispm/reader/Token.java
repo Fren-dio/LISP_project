@@ -17,6 +17,7 @@ public record Token(TokenType type, String text, Position position) {
         NUMBER,   // 123
         SYMBOL,   // foo, +, define, ...
         STRING,   // "hello"
+        BOOLEAN,  // #t или #f
         EOF       // конец ввода
     }
 

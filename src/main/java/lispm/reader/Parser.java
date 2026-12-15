@@ -2,6 +2,7 @@ package lispm.reader;
 
 import lispm.reader.Token.TokenType;
 import lispm.runtime.Cons;
+import lispm.runtime.LispBoolean;
 import lispm.runtime.LispInteger;
 import lispm.runtime.LispNil;
 import lispm.runtime.LispString;
@@ -15,9 +16,8 @@ import java.util.List;
 /**
  * Парсер S-выражений: список токенов → список LispValue.
  *
- * Поддерживает: числа, символы, строки, списки, dotted pairs (x . y),
- * quote-сахар ('x → (quote x)).
- * Комментарии и пробелы уже отфильтрованы токенизатором.
+ * Поддерживает: числа, символы, строки, булевы #t/#f, списки,
+ * dotted pairs (x . rest), quote-сахар ('x → (quote x)).
  */
 public final class Parser {
 
@@ -43,6 +43,8 @@ public final class Parser {
             case NUMBER -> { advance(); yield new LispInteger(Long.parseLong(t.text())); }
             case STRING -> { advance(); yield new LispString(t.text()); }
             case SYMBOL -> { advance(); yield new LispSymbol(t.text()); }
+            case BOOLEAN -> { advance(); yield t.text().equals("#t")
+                    ? LispBoolean.TRUE : LispBoolean.FALSE; }
             case LPAREN -> parseList();
             case QUOTE -> parseQuote();
             case RPAREN -> throw new LispSyntaxError("Лишняя закрывающая скобка",
@@ -57,7 +59,7 @@ public final class Parser {
         List<LispValue> elements = new ArrayList<>();
         while (!isAtEnd() && peek().type() != TokenType.RPAREN) {
             if (isDot(peek())) {
-                advance(); // съедаем "."
+                advance(); // .
                 if (isAtEnd() || peek().type() == TokenType.RPAREN) {
                     throw new LispSyntaxError("Ожидалось выражение после '.'",
                             peek().position().line(), peek().position().column());
@@ -95,7 +97,6 @@ public final class Parser {
                     q.position().line(), q.position().column());
         }
         LispValue inner = parseExpr();
-        // 'x → (quote x)
         return new Cons(new LispSymbol("quote"), new Cons(inner, LispNil.INSTANCE));
     }
 
@@ -107,11 +108,6 @@ public final class Parser {
         return pos >= tokens.size() || tokens.get(pos).type() == TokenType.EOF;
     }
 
-    private Token peek() {
-        return tokens.get(pos);
-    }
-
-    private Token advance() {
-        return tokens.get(pos++);
-    }
+    private Token peek() { return tokens.get(pos); }
+    private Token advance() { return tokens.get(pos++); }
 }

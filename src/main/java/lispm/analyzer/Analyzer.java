@@ -12,6 +12,8 @@ import lispm.analyzer.ir.Quote;
 import lispm.analyzer.ir.SetBang;
 import lispm.analyzer.ir.TailCall;
 import lispm.analyzer.ir.VarRef;
+import lispm.macros.MacroExpander;
+import lispm.macros.SyntaxRules;
 import lispm.runtime.Cons;
 import lispm.runtime.LispBoolean;
 import lispm.runtime.LispInteger;
@@ -22,8 +24,10 @@ import lispm.runtime.LispValue;
 import lispm.runtime.error.LispSyntaxError;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -32,7 +36,8 @@ import java.util.Set;
  * Поддерживает: константы, quote, if, begin, lambda (с rest-аргументом),
  * let (обычный и именованный), define, set!, and, or, вызовы, ссылки на
  * переменные (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL), TCO для
- * хвостовых самовызовов (define / именованный let).
+ * хвостовых самовызовов (define / именованный let), define-syntax и
+ * раскрытие макросов syntax-rules.
  */
 public final class Analyzer {
 
@@ -41,6 +46,17 @@ public final class Analyzer {
 
     /** Имя текущей функции (для TCO); null — не в функции. */
     private String currentFunctionName = null;
+
+    /** Таблица макросов (define-syntax); передаётся снаружи, живёт между формами. */
+    private final Map<String, SyntaxRules> macroTable;
+
+    public Analyzer() {
+        this(new HashMap<>());
+    }
+
+    public Analyzer(Map<String, SyntaxRules> macroTable) {
+        this.macroTable = macroTable;
+    }
 
     /** Публичный вход: pre-pass мутаций + основной проход. */
     public IrNode analyze(LispValue form) {
@@ -172,14 +188,19 @@ public final class Analyzer {
         throw new LispSyntaxError("Не удалось разобрать форму: " + form, 0, 0);
     }
 
-    /**
-     * Проанализировать форму в хвостовой позиции.
-     * Хвостовой if — ветки тоже хвостовые; хвостовой begin — последнее выражение;
-     * вызов текущей функции — TailCall.
-     */
     private IrNode analyzeTail(LispValue form) {
         if (form instanceof Cons cons && cons.car() instanceof LispSymbol sym) {
             String name = sym.name();
+
+            // раскрытие макроса в хвостовой позиции — раскрыть и проанализировать заново
+            SyntaxRules rules = macroTable.get(name);
+            if (rules != null) {
+                LispValue expanded = MacroExpander.expand(cons, rules);
+                if (expanded != null) {
+                    return analyzeTail(expanded);
+                }
+            }
+
             if (name.equals("if")) {
                 return analyzeIf(cons, true);
             }
@@ -199,7 +220,6 @@ public final class Analyzer {
         return analyzeInner(form);
     }
 
-    /** begin в хвостовой позиции: последнее выражение — хвостовое. */
     private IrNode analyzeBeginTail(Cons cons) {
         List<LispValue> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
@@ -225,10 +245,8 @@ public final class Analyzer {
                 boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
-                    // локальная (не захваченная) — всегда LOCAL, даже если мутируемая
                     return new VarRef(VarRef.Scope.LOCAL, name);
                 }
-                // захваченная: мутируемая → Cell, немутируемая → поле-значение
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
             }
         }
@@ -239,6 +257,21 @@ public final class Analyzer {
         LispValue head = cons.car();
         if (head instanceof LispSymbol sym) {
             String name = sym.name();
+
+            // define-syntax
+            if (name.equals("define-syntax")) {
+                return analyzeDefineSyntax(cons);
+            }
+
+            // раскрытие макроса
+            SyntaxRules rules = macroTable.get(name);
+            if (rules != null) {
+                LispValue expanded = MacroExpander.expand(cons, rules);
+                if (expanded != null) {
+                    return analyzeInner(expanded);
+                }
+            }
+
             switch (name) {
                 case "quote" -> { return new Quote(cadr(cons)); }
                 case "if" -> { return analyzeIf(cons, false); }
@@ -253,6 +286,42 @@ public final class Analyzer {
             }
         }
         return analyzeCall(cons);
+    }
+
+    private IrNode analyzeDefineSyntax(Cons cons) {
+        LispValue rest = cons.cdr();
+        LispValue nameVal = car(rest);
+        if (!(nameVal instanceof LispSymbol nameSym)) {
+            throw new LispSyntaxError("Имя макроса в define-syntax должно быть символом", 0, 0);
+        }
+        LispValue rulesVal = cadr(rest);
+        if (!(rulesVal instanceof Cons rulesCons)
+                || !(rulesCons.car() instanceof LispSymbol sr)
+                || !sr.name().equals("syntax-rules")) {
+            throw new LispSyntaxError("Ожидалось (syntax-rules ...)", 0, 0);
+        }
+
+        // (syntax-rules (literals...) (pattern template)...)
+        LispValue literalsVal = car(rulesCons.cdr());
+        List<String> literals = new ArrayList<>();
+        LispValue lcur = literalsVal;
+        while (lcur instanceof Cons lc) {
+            if (lc.car() instanceof LispSymbol ls) literals.add(ls.name());
+            lcur = lc.cdr();
+        }
+
+        List<SyntaxRules.Rule> rules = new ArrayList<>();
+        LispValue rcur = cdr(cdr(rulesCons));
+        while (rcur instanceof Cons rc) {
+            LispValue ruleForm = rc.car();
+            LispValue pattern = car(ruleForm);
+            LispValue template = cadr(ruleForm);
+            rules.add(new SyntaxRules.Rule(pattern, template));
+            rcur = rc.cdr();
+        }
+
+        macroTable.put(nameSym.name(), new SyntaxRules(literals, rules));
+        return new Const(LispNil.INSTANCE);
     }
 
     private IrNode analyzeIf(Cons cons, boolean tail) {
@@ -483,11 +552,6 @@ public final class Analyzer {
         return bindings;
     }
 
-    /**
-     * Захваченные переменные: только те, что объявлены во внешних scope'ах
-     * (не ownScope и не глобальные).
-     * Вызывается ПОСЛЕ выхода из scope лямбды — scopes содержит только внешние.
-     */
     private List<String> collectCaptured(IrNode body, Set<String> ownScope) {
         Set<String> allRefs = new HashSet<>();
         collectVarRefs(body, allRefs);
@@ -501,7 +565,6 @@ public final class Analyzer {
         return new ArrayList<>(captured);
     }
 
-    /** Объявлено ли имя во внешнем scope'е. */
     private boolean isInOuterScope(String name) {
         for (Scope s : scopes) {
             if (s.names.contains(name)) return true;
