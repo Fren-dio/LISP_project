@@ -18,6 +18,7 @@ import lispm.analyzer.ir.Lambda;
 import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Define;
 import lispm.analyzer.ir.SetBang;
+import lispm.analyzer.ir.TailCall;
 
 import java.util.List;
 
@@ -237,4 +238,42 @@ class AnalyzerTest {
         assertEquals(VarRef.Scope.CAPTURED_BOXED, s.scope());
     }
 
+    @Test
+    void tailSelfCallInDefine() {
+        // (define (f n) (if (= n 0) 0 (f (- n 1)))) — (f ...) в хвостовой позиции → TailCall
+        IrNode node = analyze("(define (f n) (if (= n 0) 0 (f (- n 1))))");
+        Define d = (Define) node;
+        Lambda l = (Lambda) d.value();
+        If ifNode = (If) l.body();
+        assertInstanceOf(TailCall.class, ifNode.elseNode());
+    }
+
+    @Test
+    void nonTailSelfCallIsCall() {
+        // (define (f n) (+ 1 (f n))) — (f n) не хвостовой → Call
+        IrNode node = analyze("(define (f n) (+ 1 (f n)))");
+        Define d = (Define) node;
+        Lambda l = (Lambda) d.value();
+        Call outer = (Call) l.body();          // (+ 1 (f n))
+        IrNode arg = outer.args().get(1);      // (f n)
+        assertInstanceOf(Call.class, arg);
+    }
+
+    @Test
+    void tailSelfCallInNamedLet() {
+        // (let loop ((n 0)) (loop (+ n 1))) — (loop ...) хвостовой → TailCall
+        IrNode node = analyze("(let loop ((n 0)) (loop (+ n 1)))");
+        Let l = (Let) node;
+        assertInstanceOf(TailCall.class, l.body());
+    }
+
+    @Test
+    void tailSelfCallInBeginLastPosition() {
+        // (define (f n) (begin 1 (f n))) — последний в begin хвостовой → TailCall
+        IrNode node = analyze("(define (f n) (begin 1 (f n)))");
+        Define d = (Define) node;
+        Lambda l = (Lambda) d.value();
+        Begin b = (Begin) l.body();
+        assertInstanceOf(TailCall.class, b.forms().get(1));
+    }
 }
