@@ -2,7 +2,6 @@ package lispm.reader;
 
 import lispm.reader.Token.Position;
 import lispm.reader.Token.TokenType;
-import lispm.runtime.error.LispSyntaxError;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,7 +10,7 @@ import java.util.List;
  * Лексический анализатор: превращает текст в список токенов.
  *
  * Пробелы и комментарии (; до конца строки) пропускаются.
- * Ошибки синтаксиса сообщаются через {@link LispSyntaxError} с позицией.
+ * Ошибки синтаксиса сообщаются через {@link lispm.runtime.error.LispSyntaxError}.
  */
 public final class Tokenizer {
 
@@ -45,13 +44,28 @@ public final class Tokenizer {
         if (c == ')') { advance(); return new Token(TokenType.RPAREN, ")", start); }
         if (c == '\'') { advance(); return new Token(TokenType.QUOTE, "'", start); }
         if (c == '"') { return readString(start); }
+        if (c == '#') { return readBoolean(start); }
         if (isDigit(c) || (c == '-' && isDigit(peekNext()))) {
             return readNumber(start);
         }
         if (isSymbolStart(c)) {
             return readSymbol(start);
         }
-        throw new LispSyntaxError("Неожиданный символ '" + c + "'", start.line(), start.column());
+        throw new lispm.runtime.error.LispSyntaxError(
+                "Неожиданный символ '" + c + "'", start.line(), start.column());
+    }
+
+    private Token readBoolean(Position start) {
+        advance(); // '#'
+        if (isAtEnd()) {
+            throw new lispm.runtime.error.LispSyntaxError(
+                    "Ожидалось t или f после #", start.line(), start.column());
+        }
+        char b = advance();
+        if (b == 't') return new Token(TokenType.BOOLEAN, "#t", start);
+        if (b == 'f') return new Token(TokenType.BOOLEAN, "#f", start);
+        throw new lispm.runtime.error.LispSyntaxError(
+                "Ожидалось #t или #f, получено #" + b, start.line(), start.column());
     }
 
     private Token readString(Position start) {
@@ -73,7 +87,8 @@ public final class Tokenizer {
             }
         }
         if (isAtEnd()) {
-            throw new LispSyntaxError("Незакрытая строка", start.line(), start.column());
+            throw new lispm.runtime.error.LispSyntaxError(
+                    "Незакрытая строка", start.line(), start.column());
         }
         advance(); // закрывающая "
         return new Token(TokenType.STRING, sb.toString(), start);
