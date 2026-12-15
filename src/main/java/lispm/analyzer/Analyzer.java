@@ -32,7 +32,7 @@ import java.util.Set;
  * Поддерживает: константы, quote, if, begin, lambda (с rest-аргументом),
  * let (обычный и именованный), define, set!, and, or, вызовы, ссылки на
  * переменные (LOCAL / CAPTURED / CAPTURED_BOXED / GLOBAL), TCO для
- * хвостовых самовызовов (define / именованный let / begin / if).
+ * хвостовых самовызовов (define / именованный let).
  *
  * Пока не поддерживает: макросы — следующим шагом (B7).
  */
@@ -174,10 +174,6 @@ public final class Analyzer {
         throw new LispSyntaxError("Не удалось разобрать форму: " + form, 0, 0);
     }
 
-    /**
-     * Проанализировать форму в хвостовой позиции.
-     * Хвостовые: if (ветки), begin (последнее), самовызов текущей функции.
-     */
     private IrNode analyzeTail(LispValue form) {
         if (form instanceof Cons cons && cons.car() instanceof LispSymbol sym) {
             String name = sym.name();
@@ -200,7 +196,6 @@ public final class Analyzer {
         return analyzeInner(form);
     }
 
-    /** begin в хвостовой позиции: последнее выражение — хвостовое. */
     private IrNode analyzeBeginTail(Cons cons) {
         List<LispValue> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
@@ -219,6 +214,15 @@ public final class Analyzer {
         return nodes.size() == 1 ? nodes.get(0) : new Begin(nodes);
     }
 
+    /**
+     * Ссылка на переменную.
+     *
+     * Локальная (не захваченная) — всегда LOCAL (JVM local slot), даже если
+     * мутируемая (по контракту: «локальные мутируемые, не попавшие в захват,
+     * — в JVM local slot»).
+     *
+     * Захваченная: мутируемая → CAPTURED_BOXED (Cell), немутируемая → CAPTURED.
+     */
     private IrNode resolveVar(String name) {
         for (int i = scopes.size() - 1; i >= 0; i--) {
             Scope s = scopes.get(i);
@@ -226,7 +230,7 @@ public final class Analyzer {
                 boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
-                    return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.LOCAL, name);
+                    return new VarRef(VarRef.Scope.LOCAL, name);
                 }
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
             }

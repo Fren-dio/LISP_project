@@ -209,13 +209,13 @@ class AnalyzerTest {
 
     @Test
     void setLocal() {
-        // (let ((x 1)) (set! x 2)) — x мутируется, значит CAPTURED_BOXED
+        // (let ((x 1)) (set! x 2)) — x мутируется, но локальная (не захваченная)
+        // по контракту: локальные мутируемые → JVM local slot (LOCAL)
         IrNode node = analyze("(let ((x 1)) (set! x 2))");
         Let l = (Let) node;
         SetBang s = (SetBang) l.body();
         assertEquals("x", s.name());
-        // мутируемая локальная → boxing
-        assertEquals(VarRef.Scope.CAPTURED_BOXED, s.scope());
+        assertEquals(VarRef.Scope.LOCAL, s.scope());
     }
 
     @Test

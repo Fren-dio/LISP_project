@@ -168,4 +168,29 @@ class CompilerTest {
         Method m = cls.getMethod("eval", Environment.class);
         assertEquals(new LispInteger(3), m.invoke(null, env));
     }
+
+    @Test
+    void setGlobal() throws Exception {
+        // (begin (define x 1) (set! x 42)) → 42, и x = 42 в env
+        Environment localEnv = Environment.withPrimitives();
+        LispValue form = new Parser(new Tokenizer("(begin (define x 1) (set! x 42))").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        Compiler.CompiledProgram prog = Compiler.compile(ir, "lispm/gen/TestSetGlobal");
+        Class<?> cls = load(prog);
+        Method m = cls.getMethod("eval", Environment.class);
+        Object result = m.invoke(null, localEnv);
+        assertEquals(new LispInteger(42), result);
+        assertEquals(new LispInteger(42), localEnv.lookup("x"));
+    }
+
+    @Test
+    void setLocal() throws Exception {
+        // (let ((x 1)) (set! x 42) x) → 42
+        LispValue form = new Parser(new Tokenizer("(let ((x 1)) (set! x 42) x)").tokenize()).parseAll().get(0);
+        IrNode ir = new Analyzer().analyze(form);
+        Compiler.CompiledProgram prog = Compiler.compile(ir, "lispm/gen/TestSetLocal");
+        Class<?> cls = load(prog);
+        Method m = cls.getMethod("eval", Environment.class);
+        assertEquals(new LispInteger(42), m.invoke(null, env));
+    }
 }
