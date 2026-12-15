@@ -3,6 +3,7 @@ package lispm.integration;
 import lispm.runtime.LispInteger;
 import lispm.runtime.LispNil;
 import org.junit.jupiter.api.Test;
+import lispm.runtime.LispBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,5 +57,24 @@ class IntegrationTest {
         lisp.eval("(define-syntax my-if (syntax-rules (then else) ((my-if c then t else e) (if c t e))))");
         assertEquals(i(1), lisp.eval("(my-if #t then 1 else 2)"));
         assertEquals(i(2), lisp.eval("(my-if #f then 1 else 2)"));
+    }
+
+    @Test
+    void macroWithEllipsis() {
+        // (define-syntax my-or (syntax-rules ()
+        //    ((my-or) #f)
+        //    ((my-or e) e)
+        //    ((my-or e1 e2 ...) (if e1 e1 (my-or e2 ...)))))
+        lisp.eval("""
+            (define-syntax my-or (syntax-rules ()
+                ((my-or) #f)
+                ((my-or e) e)
+                ((my-or e1 e2 ...) (if e1 e1 (my-or e2 ...)))))
+            """);
+        assertEquals(LispBoolean.FALSE, lisp.eval("(my-or)"));
+        assertEquals(i(1), lisp.eval("(my-or 1)"));
+        assertEquals(i(1), lisp.eval("(my-or 1 2 3)"));
+        assertEquals(i(2), lisp.eval("(my-or #f 2 3)"));
+        assertEquals(i(3), lisp.eval("(my-or #f #f 3)"));
     }
 }
