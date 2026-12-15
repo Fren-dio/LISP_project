@@ -77,4 +77,33 @@ class IntegrationTest {
         assertEquals(i(2), lisp.eval("(my-or #f 2 3)"));
         assertEquals(i(3), lisp.eval("(my-or #f #f 3)"));
     }
+
+    @Test
+    void preludeMacros() {
+        // cond
+        assertEquals(i(2), lisp.eval("(cond (#f 1) (#t 2) (else 3))"));
+        assertEquals(i(3), lisp.eval("(cond (#f 1) (#f 2) (else 3))"));
+        // when / unless
+        assertEquals(i(5), lisp.eval("(when #t 5)"));
+        assertEquals(LispNil.INSTANCE, lisp.eval("(when #f 5)"));
+        assertEquals(LispNil.INSTANCE, lisp.eval("(unless #t 5)"));
+        assertEquals(i(5), lisp.eval("(unless #f 5)"));
+        // let*
+        assertEquals(i(3), lisp.eval("(let* ((x 1) (y (+ x 1)) (z (+ y 1))) z)"));
+    }
+
+    @Test
+    void preludeFunctions() {
+        // list
+        assertEquals(i(1), lisp.eval("(car (list 1 2 3))"));
+        // append
+        assertEquals(i(1), lisp.eval("(car (append (list 1 2) (list 3 4)))"));
+        // length
+        assertEquals(i(3), lisp.eval("(length (list 1 2 3))"));
+        // cadr
+        assertEquals(i(2), lisp.eval("(cadr (list 1 2 3))"));
+        // map — (map (lambda (x) (* x x)) (list 1 2 3)) → (1 4 9)
+        assertEquals(i(1), lisp.eval("(car (map (lambda (x) (* x x)) (list 1 2 3)))"));
+        assertEquals(i(9), lisp.eval("(cadr (cdr (map (lambda (x) (* x x)) (list 1 2 3))))"));
+    }
 }
