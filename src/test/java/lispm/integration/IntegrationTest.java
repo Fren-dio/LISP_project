@@ -2,8 +2,11 @@ package lispm.integration;
 
 import lispm.runtime.LispInteger;
 import lispm.runtime.LispNil;
+import lispm.runtime.error.LispError;
+import lispm.runtime.error.LispException;
+import lispm.runtime.error.LispRaise;
+import lispm.runtime.error.LispUndefinedVariable;
 import org.junit.jupiter.api.Test;
-import lispm.runtime.LispBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -61,17 +64,13 @@ class IntegrationTest {
 
     @Test
     void macroWithEllipsis() {
-        // (define-syntax my-or (syntax-rules ()
-        //    ((my-or) #f)
-        //    ((my-or e) e)
-        //    ((my-or e1 e2 ...) (if e1 e1 (my-or e2 ...)))))
         lisp.eval("""
             (define-syntax my-or (syntax-rules ()
                 ((my-or) #f)
                 ((my-or e) e)
                 ((my-or e1 e2 ...) (if e1 e1 (my-or e2 ...)))))
             """);
-        assertEquals(LispBoolean.FALSE, lisp.eval("(my-or)"));
+        assertEquals(lispm.runtime.LispBoolean.FALSE, lisp.eval("(my-or)"));
         assertEquals(i(1), lisp.eval("(my-or 1)"));
         assertEquals(i(1), lisp.eval("(my-or 1 2 3)"));
         assertEquals(i(2), lisp.eval("(my-or #f 2 3)"));
@@ -80,30 +79,67 @@ class IntegrationTest {
 
     @Test
     void preludeMacros() {
-        // cond
         assertEquals(i(2), lisp.eval("(cond (#f 1) (#t 2) (else 3))"));
         assertEquals(i(3), lisp.eval("(cond (#f 1) (#f 2) (else 3))"));
-        // when / unless
         assertEquals(i(5), lisp.eval("(when #t 5)"));
         assertEquals(LispNil.INSTANCE, lisp.eval("(when #f 5)"));
         assertEquals(LispNil.INSTANCE, lisp.eval("(unless #t 5)"));
         assertEquals(i(5), lisp.eval("(unless #f 5)"));
-        // let*
         assertEquals(i(3), lisp.eval("(let* ((x 1) (y (+ x 1)) (z (+ y 1))) z)"));
     }
 
     @Test
     void preludeFunctions() {
-        // list
         assertEquals(i(1), lisp.eval("(car (list 1 2 3))"));
-        // append
         assertEquals(i(1), lisp.eval("(car (append (list 1 2) (list 3 4)))"));
-        // length
         assertEquals(i(3), lisp.eval("(length (list 1 2 3))"));
-        // cadr
         assertEquals(i(2), lisp.eval("(cadr (list 1 2 3))"));
-        // map — (map (lambda (x) (* x x)) (list 1 2 3)) → (1 4 9)
         assertEquals(i(1), lisp.eval("(car (map (lambda (x) (* x x)) (list 1 2 3)))"));
         assertEquals(i(9), lisp.eval("(cadr (cdr (map (lambda (x) (* x x)) (list 1 2 3))))"));
+    }
+
+    @Test
+    void tcoDeepRecursion() {
+        lisp.eval("(define (loop n) (if (= n 0) 0 (loop (- n 1))))");
+        assertEquals(i(0), lisp.eval("(loop 100000)"));
+    }
+
+    @Test
+    void tcoSum() {
+        lisp.eval("(define (sum n acc) (if (= n 0) acc (sum (- n 1) (+ acc n))))");
+        assertEquals(i(5000050000L), lisp.eval("(sum 100000 0)"));
+    }
+
+    @Test
+    void namedLetLoop() {
+        assertEquals(i(55), lisp.eval(
+                "(let loop ((n 10) (acc 0)) (if (= n 0) acc (loop (- n 1) (+ acc n))))"));
+    }
+
+    @Test
+    void namedLetSmall() {
+        assertEquals(i(0), lisp.eval(
+                "(let loop ((n 10)) (if (= n 0) 0 (loop (- n 1))))"));
+    }
+
+    @Test
+    void errorsAreLispExceptions() {
+        Throwable t1 = lisp.evalExpectingError("(car 5)");
+        assertInstanceOf(LispException.class, t1);
+
+        Throwable t2 = lisp.evalExpectingError("(+ 1 \"a\")");
+        assertInstanceOf(LispException.class, t2);
+
+        Throwable t3 = lisp.evalExpectingError("(error \"boom\")");
+        assertInstanceOf(LispError.class, t3);
+
+        Throwable t4 = lisp.evalExpectingError("(raise 42)");
+        assertInstanceOf(LispRaise.class, t4);
+
+        Throwable t5 = lisp.evalExpectingError("(1 2)");
+        assertInstanceOf(LispException.class, t5);
+
+        Throwable t6 = lisp.evalExpectingError("nope");
+        assertInstanceOf(LispUndefinedVariable.class, t6);
     }
 }
