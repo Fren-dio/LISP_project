@@ -9,6 +9,7 @@ import lispm.macros.SyntaxRules;
 import lispm.reader.Parser;
 import lispm.reader.Tokenizer;
 import lispm.repl.Prelude;
+import lispm.repl.ReadPrimitive;
 import lispm.runtime.LispValue;
 
 import java.lang.reflect.InvocationTargetException;
@@ -21,8 +22,8 @@ import java.util.Map;
  * Вспомогательный класс для интеграционных тестов:
  * выполнить строку на Lisp → получить результат или исключение.
  *
- * Каждый экземпляр держит своё Environment (с примитивами), свой ClassLoader
- * и свою таблицу макросов; prelude.scm загружается в конструкторе.
+ * Каждый экземпляр держит своё Environment (с примитивами) и свой ClassLoader,
+ * так что определения из одного теста не утекают в другой.
  */
 public final class LispTestHelper {
 
@@ -34,6 +35,7 @@ public final class LispTestHelper {
         this.env = Environment.withPrimitives();
         this.loader = new LispClassLoader();
         Prelude.load(env, macroTable, loader);
+        env.define("read", ReadPrimitive.create());
     }
 
     /** Выполнить строку (возможно, несколько форм) и вернуть результат последней. */
@@ -87,6 +89,7 @@ public final class LispTestHelper {
         return t;
     }
 
+    /** Доступ к окружению (для проверок вроде env.lookup). */
     public Environment environment() {
         return env;
     }
