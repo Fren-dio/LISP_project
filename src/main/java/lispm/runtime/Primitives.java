@@ -1,5 +1,6 @@
 package lispm.runtime;
 
+import lispm.runtime.error.LispArityError;
 import lispm.runtime.error.LispError;
 import lispm.runtime.error.LispRaise;
 import lispm.runtime.error.LispTypeException;
@@ -25,6 +26,7 @@ public final class Primitives {
         registerPredicates(m);
         registerIO(m);
         registerExceptions(m);
+        registerJavaInterop(m);
         return m;
     }
 
@@ -144,16 +146,43 @@ public final class Primitives {
     // ---- исключения ----
 
     private static void registerExceptions(Map<String, LispFunction> m) {
-        // (error "сообщение") — ошибка с сообщением
         m.put("error", new Primitive("error", 1, args -> {
             Object msg = args[0];
             String text = (msg instanceof LispString s) ? s.value() : String.valueOf(msg);
             throw new LispError(text, msg);
         }));
 
-        // (raise obj) — бросить произвольный объект
         m.put("raise", new Primitive("raise", 1, args -> {
             throw new LispRaise(args[0]);
+        }));
+    }
+
+    // ---- доступ к JVM ----
+
+    private static void registerJavaInterop(Map<String, LispFunction> m) {
+        m.put("java-static", new Primitive("java-static", -1, args -> {
+            if (args.length < 2) {
+                throw new LispArityError("java-static: нужно хотя бы класс и метод");
+            }
+            String className = asString(args[0], "java-static");
+            String methodName = asString(args[1], "java-static");
+            Object[] rest = new Object[args.length - 2];
+            for (int i = 2; i < args.length; i++) {
+                rest[i - 2] = toJava(args[i]);
+            }
+            return JavaInterop.invokeStatic(className, methodName, rest);
+        }));
+
+        m.put("java-new", new Primitive("java-new", -1, args -> {
+            if (args.length < 1) {
+                throw new LispArityError("java-new: нужно имя класса");
+            }
+            String className = asString(args[0], "java-new");
+            Object[] rest = new Object[args.length - 1];
+            for (int i = 1; i < args.length; i++) {
+                rest[i - 1] = toJava(args[i]);
+            }
+            return JavaInterop.newInstance(className, rest);
         }));
     }
 
@@ -162,5 +191,18 @@ public final class Primitives {
     private static long asInt(Object o, String who) {
         if (o instanceof LispInteger i) return i.value();
         throw new LispTypeException(who + ": ожидалось целое, получено " + o);
+    }
+
+    private static String asString(Object o, String who) {
+        if (o instanceof LispString s) return s.value();
+        if (o instanceof LispSymbol sym) return sym.name();
+        throw new LispTypeException(who + ": ожидалась строка или символ, получено " + o);
+    }
+
+    private static Object toJava(Object v) {
+        if (v instanceof LispString s) return s.value();
+        if (v instanceof LispInteger i) return i.value();
+        if (v instanceof LispBoolean b) return b.value();
+        return v;
     }
 }
