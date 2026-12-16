@@ -12,6 +12,7 @@ import lispm.runtime.LispValue;
 import lispm.runtime.error.LispException;
 
 import java.io.BufferedReader;
+import java.lang.reflect.InvocationTargetException;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
@@ -79,7 +80,7 @@ public final class Repl {
                 } catch (LispException e) {
                     out.println("Lisp error: " + e.getMessage());
                 } catch (Exception e) {
-                    out.println("Error: " + e.getMessage());
+                    out.println("Error: " + unwrap(e).getMessage());
                 }
             }
         }
@@ -94,7 +95,7 @@ public final class Repl {
             } catch (LispException e) {
                 out.println("Lisp error: " + e.getMessage());
             } catch (Exception e) {
-                out.println("Error: " + e.getMessage());
+                out.println("Error: " + unwrap(e).getMessage());
             }
         }
     }
@@ -122,6 +123,14 @@ public final class Repl {
         }
         Method m = main.getMethod("eval", Environment.class);
         return m.invoke(null, env);
+    }
+
+    /** Распаковать InvocationTargetException, чтобы получить сообщение реальной ошибки. */
+    private static Throwable unwrap(Throwable t) {
+        if (t instanceof InvocationTargetException ite && ite.getCause() != null) {
+            return ite.getCause();
+        }
+        return t;
     }
 
     /** Сбалансированы ли скобки (и закрыты ли строки). */
