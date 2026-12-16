@@ -32,8 +32,12 @@ public final class LispTestHelper {
     private final Map<String, SyntaxRules> macroTable = new HashMap<>();
 
     public LispTestHelper() {
+        this(null);
+    }
+
+    public LispTestHelper(java.io.File dumpDir) {
         this.env = Environment.withPrimitives();
-        this.loader = new LispClassLoader();
+        this.loader = new LispClassLoader(dumpDir != null ? dumpDir.toPath() : null);
         Prelude.load(env, macroTable, loader);
         env.define("read", ReadPrimitive.create());
     }

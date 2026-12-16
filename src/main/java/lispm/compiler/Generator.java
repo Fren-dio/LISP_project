@@ -11,6 +11,7 @@ import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Quote;
 import lispm.analyzer.ir.SetBang;
 import lispm.analyzer.ir.TailCall;
+import lispm.analyzer.ir.Parameterize;
 import lispm.analyzer.ir.VarRef;
 import lispm.runtime.Cons;
 import lispm.runtime.LispBoolean;
@@ -95,6 +96,8 @@ final class Generator implements Opcodes {
             emitSetBang(s);
         } else if (node instanceof TailCall t) {
             emitTailCall(t);
+        } else if (node instanceof Parameterize p) {
+            emitParameterize(p);
         } else {
             throw new UnsupportedOperationException(
                     "Generator: пока не поддерживается " + node.getClass().getSimpleName());
@@ -151,6 +154,25 @@ final class Generator implements Opcodes {
     }
 
     private void emitVarRef(VarRef v) {
+        // CAPTURED_BOXED — всегда из Environment (для loop в namedLet)
+        if (v.scope() == VarRef.Scope.CAPTURED_BOXED) {
+            loadEnv();
+            mv.visitLdcInsn(v.name());
+            mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                    "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
+            return;
+        }
+        // Остальные — проверяем locals
+        Integer slot = locals.get(v.name());
+        if (slot != null) {
+            mv.visitVarInsn(ALOAD, slot);
+            if (v.scope() == VarRef.Scope.BOXED) {
+                // Cell → value()
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Cell",
+                        "value", "()Llispm/runtime/LispValue;", false);
+            }
+            return;
+        }
         switch (v.scope()) {
             case GLOBAL -> {
                 loadEnv();
@@ -159,11 +181,21 @@ final class Generator implements Opcodes {
                         "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
             }
             case LOCAL -> {
-                Integer slot = locals.get(v.name());
-                if (slot == null) {
+                Integer localSlot = locals.get(v.name());
+                if (localSlot == null) {
                     throw new IllegalStateException("LOCAL не найдена: " + v.name());
                 }
-                mv.visitVarInsn(ALOAD, slot);
+                mv.visitVarInsn(ALOAD, localSlot);
+            }
+            case BOXED -> {
+                Integer localSlot = locals.get(v.name());
+                if (localSlot == null) {
+                    throw new IllegalStateException("BOXED не найдена: " + v.name());
+                }
+                // слот содержит Cell → value()
+                mv.visitVarInsn(ALOAD, localSlot);
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Cell",
+                        "value", "()Llispm/runtime/LispValue;", false);
             }
             case CAPTURED -> {
                 if (!inLambda || !captured.contains(v.name())) {
@@ -174,22 +206,11 @@ final class Generator implements Opcodes {
                         "Llispm/runtime/LispValue;");
             }
             case CAPTURED_BOXED -> {
-                Integer slot = locals.get(v.name());
-                if (slot != null) {
-                    // локальная мутируемая → слот содержит Cell
-                    mv.visitVarInsn(ALOAD, slot);
-                    mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Cell",
-                            "value", "()Llispm/runtime/LispValue;", false);
-                } else {
-                    if (!inLambda || !capturedBoxed.contains(v.name())) {
-                        throw new IllegalStateException("CAPTURED_BOXED не найдена: " + v.name());
-                    }
-                    mv.visitVarInsn(ALOAD, 0);
-                    mv.visitFieldInsn(GETFIELD, className, "capbox$" + v.name(),
-                            "Llispm/runtime/Cell;");
-                    mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Cell",
-                            "value", "()Llispm/runtime/LispValue;", false);
-                }
+                // Загружаем из Environment (для loop в namedLet)
+                loadEnv();
+                mv.visitLdcInsn(v.name());
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
             }
         }
     }
@@ -301,6 +322,7 @@ final class Generator implements Opcodes {
     private void emitCapturedRef(String name, boolean boxed) {
         Integer slot = locals.get(name);
         if (slot != null) {
+            // Local slot — всегда Cell для конструктора лямбды
             mv.visitVarInsn(ALOAD, slot);
             return;
         }
@@ -314,6 +336,12 @@ final class Generator implements Opcodes {
             mv.visitVarInsn(ALOAD, 0);
             mv.visitFieldInsn(GETFIELD, className, "capbox$" + name,
                     "Llispm/runtime/Cell;");
+            return;
+        }
+        // BOXED переменная (локальная мутируемая) — загружаем Cell из слота
+        Integer boxedSlot = locals.get(name);
+        if (boxedSlot != null) {
+            mv.visitVarInsn(ALOAD, boxedSlot);
             return;
         }
         loadEnv();
@@ -346,6 +374,7 @@ final class Generator implements Opcodes {
 
         emit(node.body());
 
+        // Восстанавливаем предыдущие locals
         locals.clear();
         locals.putAll(savedLocals);
     }
@@ -375,38 +404,80 @@ final class Generator implements Opcodes {
                 mv.visitVarInsn(ASTORE, slot);
                 mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispValue");
             }
-            case CAPTURED_BOXED -> {
+            case BOXED -> {
                 Integer slot = locals.get(node.name());
-                if (slot != null) {
-                    // локальная boxed → слот содержит Cell
-                    mv.visitVarInsn(ALOAD, slot);
-                } else {
-                    if (!inLambda || !capturedBoxed.contains(node.name())) {
-                        throw new IllegalStateException(
-                                "SetBang CAPTURED_BOXED не найдена: " + node.name());
-                    }
-                    mv.visitVarInsn(ALOAD, 0);
-                    mv.visitFieldInsn(GETFIELD, className, "capbox$" + node.name(),
-                            "Llispm/runtime/Cell;");
+                if (slot == null) {
+                    throw new IllegalStateException("SetBang BOXED не найдена: " + node.name());
                 }
+                // слот содержит Cell
+                mv.visitVarInsn(ALOAD, slot);
                 emit(node.value());
                 mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispValue");
                 mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Cell",
                         "setValue", "(Llispm/runtime/LispValue;)V", false);
                 // вернуть новое значение
-                if (slot != null) {
-                    mv.visitVarInsn(ALOAD, slot);
-                } else {
-                    mv.visitVarInsn(ALOAD, 0);
-                    mv.visitFieldInsn(GETFIELD, className, "capbox$" + node.name(),
-                            "Llispm/runtime/Cell;");
-                }
+                mv.visitVarInsn(ALOAD, slot);
                 mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Cell",
                         "value", "()Llispm/runtime/LispValue;", false);
             }
+            case CAPTURED_BOXED -> {
+                // CAPTURED_BOXED — добавляем в Environment (для loop в namedLet)
+                loadEnv();
+                mv.visitLdcInsn(node.name());
+                emit(node.value());
+                mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispValue");
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "define", "(Ljava/lang/String;Llispm/runtime/LispValue;)V", false);
+                loadEnv();
+                mv.visitLdcInsn(node.name());
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
+            }
             case CAPTURED -> throw new IllegalStateException(
-                    "SetBang CAPTURED невозможен (мутируемая должна быть CAPTURED_BOXED): "
+                    "SetBang CAPTURED невозможен (мутируемая должна быть BOXED): "
                             + node.name());
+        }
+    }
+
+    private void emitParameterize(Parameterize node) {
+        int saveSlot = nextSlot[0]++;
+        int[] paramSlots = new int[node.bindings().size()];
+        int[] valueSlots = new int[node.bindings().size()];
+        
+        // Предварительно выделяем слоты
+        for (int i = 0; i < node.bindings().size(); i++) {
+            paramSlots[i] = nextSlot[0]++;
+            valueSlots[i] = nextSlot[0]++;
+        }
+        
+        // Для каждого binding: evaluate parameter, evaluate value, save both
+        for (int i = 0; i < node.bindings().size(); i++) {
+            Parameterize.Binding binding = node.bindings().get(i);
+            emit(binding.parameter());
+            mv.visitInsn(DUP);
+            mv.visitVarInsn(ASTORE, paramSlots[i]);
+            
+            emit(binding.value());
+            mv.visitInsn(DUP);
+            mv.visitVarInsn(ASTORE, valueSlots[i]);
+        }
+        
+        // Bind each parameter
+        for (int i = 0; i < node.bindings().size(); i++) {
+            mv.visitVarInsn(ALOAD, paramSlots[i]);
+            mv.visitVarInsn(ALOAD, valueSlots[i]);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Parameter",
+                    "bind", "(Llispm/runtime/LispValue;)V", false);
+        }
+        
+        // Emit body
+        emit(node.body());
+        
+        // Unbind in reverse order
+        for (int i = node.bindings().size() - 1; i >= 0; i--) {
+            mv.visitVarInsn(ALOAD, paramSlots[i]);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/runtime/Parameter",
+                    "unbind", "()V", false);
         }
     }
 

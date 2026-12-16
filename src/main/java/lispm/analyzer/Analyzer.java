@@ -11,6 +11,7 @@ import lispm.analyzer.ir.Let;
 import lispm.analyzer.ir.Quote;
 import lispm.analyzer.ir.SetBang;
 import lispm.analyzer.ir.TailCall;
+import lispm.analyzer.ir.Parameterize;
 import lispm.analyzer.ir.VarRef;
 import lispm.macros.MacroExpander;
 import lispm.macros.SyntaxRules;
@@ -223,7 +224,8 @@ public final class Analyzer {
                 boolean boxed = s.mutated.contains(name);
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
-                    return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.LOCAL, name);
+                    // Текущий scope: BOXED = мутируемая (Cell в слоте), LOCAL = обычная
+                    return new VarRef(boxed ? VarRef.Scope.BOXED : VarRef.Scope.LOCAL, name);
                 }
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
             }
@@ -258,6 +260,7 @@ public final class Analyzer {
                 case "or" -> { return analyzeOr(cons); }
                 case "define" -> { return analyzeDefine(cons); }
                 case "set!" -> { return analyzeSetBang(cons); }
+                case "parameterize" -> { return analyzeParameterize(cons); }
                 default -> { }
             }
         }
@@ -468,6 +471,31 @@ public final class Analyzer {
         return new Let(List.of(loopBinding), letBody);
     }
 
+    private IrNode analyzeParameterize(Cons cons) {
+        LispValue rest = cons.cdr();
+        
+        // Парсим bindings: ((param1 val1) (param2 val2) ...)
+        List<Parameterize.Binding> bindings = new ArrayList<>();
+        LispValue bindingsVal = car(rest);
+        rest = cdr(rest);
+        
+        LispValue cur = bindingsVal;
+        while (cur instanceof Cons bc) {
+            LispValue binding = bc.car();
+            if (binding instanceof Cons pair && pair.cdr() instanceof Cons valCons) {
+                IrNode param = analyzeInner(pair.car());
+                IrNode value = analyzeTail(valCons.car());
+                bindings.add(new Parameterize.Binding(param, value));
+            }
+            cur = bc.cdr();
+        }
+        
+        // Тело — rest
+        IrNode body = analyzeBody(rest);
+        
+        return new Parameterize(bindings, body);
+    }
+
     private IrNode analyzeAnd(Cons cons) {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
@@ -608,7 +636,7 @@ public final class Analyzer {
         allRefs.removeAll(ownScope);
         Set<String> captured = new HashSet<>();
         for (String name : allRefs) {
-            if (isInOuterScope(name)) {
+            if (isInOuterScope(name) && !isMutatedInOuterScope(name)) {
                 captured.add(name);
             }
         }
@@ -666,6 +694,12 @@ public final class Analyzer {
             collectVarRefs(s.value(), out);
         } else if (node instanceof Define d) {
             collectVarRefs(d.value(), out);
+        } else if (node instanceof Parameterize p) {
+            for (Parameterize.Binding b : p.bindings()) {
+                collectVarRefs(b.parameter(), out);
+                collectVarRefs(b.value(), out);
+            }
+            collectVarRefs(p.body(), out);
         }
     }
 

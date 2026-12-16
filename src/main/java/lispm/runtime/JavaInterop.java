@@ -37,6 +37,16 @@ public final class JavaInterop {
         }
     }
 
+    public static Object invokeInstance(Object instance, String methodName, Object... args) {
+        try {
+            Class<?> cls = instance.getClass();
+            Method m = findMethod(cls, methodName, args);
+            return m.invoke(instance, args);
+        } catch (Exception e) {
+            throw new JavaException(e);
+        }
+    }
+
     private static Method findMethod(Class<?> cls, String name, Object[] args) throws NoSuchMethodException {
         for (Method m : cls.getMethods()) {
             if (m.getName().equals(name) && matches(m.getParameterTypes(), args)) {

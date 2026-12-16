@@ -26,6 +26,7 @@ public final class Primitives {
         registerPredicates(m);
         registerIO(m);
         registerExceptions(m);
+        registerParameters(m);
         registerJavaInterop(m);
         return m;
     }
@@ -157,6 +158,15 @@ public final class Primitives {
         }));
     }
 
+    // ---- параметры ----
+
+    private static void registerParameters(Map<String, LispFunction> m) {
+        m.put("make-parameter", new Primitive("make-parameter", 1, args -> {
+            LispValue defaultVal = (LispValue) args[0];
+            return new Parameter(defaultVal);
+        }));
+    }
+
     // ---- доступ к JVM ----
 
     private static void registerJavaInterop(Map<String, LispFunction> m) {
@@ -183,6 +193,19 @@ public final class Primitives {
                 rest[i - 1] = toJava(args[i]);
             }
             return JavaInterop.newInstance(className, rest);
+        }));
+
+        m.put("java-call", new Primitive("java-call", -1, args -> {
+            if (args.length < 2) {
+                throw new LispArityError("java-call: нужно хотя бы экземпляр и метод");
+            }
+            Object instance = args[0];
+            String methodName = asString(args[1], "java-call");
+            Object[] rest = new Object[args.length - 2];
+            for (int i = 2; i < args.length; i++) {
+                rest[i - 2] = toJava(args[i]);
+            }
+            return JavaInterop.invokeInstance(instance, methodName, rest);
         }));
     }
 
