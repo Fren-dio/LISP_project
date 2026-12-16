@@ -10,3 +10,6 @@ out/
 dumps/
 .DS_Store
 Thumbs.db
+.gigacode/
+.gigaide/
+docx_extract/
