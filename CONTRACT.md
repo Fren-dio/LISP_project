@@ -41,4 +41,4 @@ define-syntax регистрирует макрос в таблице Analyzer'�
 
 ## Ошибки
 LispException — база. Подклассы: LispSyntaxError (с позицией), LispTypeException,
-LispArityError, LispUndefinedVariable; этап 3: LispError/LispRaise, JavaException.
+LispArityError, LispUndefinedVariable, LispError, LispRaise, JavaException.

@@ -8,6 +8,7 @@ import lispm.analyzer.ir.If;
 import lispm.analyzer.ir.IrNode;
 import lispm.analyzer.ir.Lambda;
 import lispm.analyzer.ir.Let;
+import lispm.analyzer.ir.LetRec;
 import lispm.analyzer.ir.Quote;
 import lispm.analyzer.ir.SetBang;
 import lispm.analyzer.ir.TailCall;
@@ -129,6 +130,18 @@ public final class Analyzer {
                         }
                         return;
                     }
+                    case "letrec" -> {
+                        LispValue rest = cons.cdr();
+                        LispValue bindingsVal = car(rest);
+                        LispValue bodyVal = cdr(rest);
+                        collectMutatedBindings(bindingsVal);
+                        Scope s = new Scope();
+                        addBindingNames(bindingsVal, s);
+                        scopes.add(s);
+                        collectMutatedBody(bodyVal);
+                        scopes.remove(scopes.size() - 1);
+                        return;
+                    }
                     default -> { }
                 }
             }
@@ -222,9 +235,14 @@ public final class Analyzer {
             Scope s = scopes.get(i);
             if (s.names.contains(name)) {
                 boolean boxed = s.mutated.contains(name);
+                // Для letrec — всегда LETREC (переменные в Environment)
+                // Для обычного let/lambda — LOCAL если текущий scope
+                boolean isLetrecScope = s instanceof LetrecScope;
+                if (isLetrecScope) {
+                    return new VarRef(boxed ? VarRef.Scope.BOXED : VarRef.Scope.LETREC, name);
+                }
                 boolean isLocal = (i == scopes.size() - 1);
                 if (isLocal) {
-                    // Текущий scope: BOXED = мутируемая (Cell в слоте), LOCAL = обычная
                     return new VarRef(boxed ? VarRef.Scope.BOXED : VarRef.Scope.LOCAL, name);
                 }
                 return new VarRef(boxed ? VarRef.Scope.CAPTURED_BOXED : VarRef.Scope.CAPTURED, name);
@@ -256,6 +274,7 @@ public final class Analyzer {
                 case "begin" -> { return analyzeBegin(cons); }
                 case "lambda" -> { return analyzeLambda(cons); }
                 case "let" -> { return analyzeLet(cons); }
+                case "letrec" -> { return analyzeLetRec(cons); }
                 case "and" -> { return analyzeAnd(cons); }
                 case "or" -> { return analyzeOr(cons); }
                 case "define" -> { return analyzeDefine(cons); }
@@ -496,6 +515,68 @@ public final class Analyzer {
         return new Parameterize(bindings, body);
     }
 
+    private IrNode analyzeLetRec(Cons cons) {
+        LispValue rest = cons.cdr();
+        LispValue bindingsVal = car(rest);
+        LispValue bodyVal = cdr(rest);
+
+        // Парсим bindings
+        List<String> names = new ArrayList<>();
+        List<LispValue> valueForms = new ArrayList<>();
+        LispValue cur = bindingsVal;
+        while (cur instanceof Cons c) {
+            LispValue pair = c.car();
+            if (!(pair instanceof Cons pc) || !(pc.car() instanceof LispSymbol sym)) {
+                throw new LispSyntaxError("Некорректная привязка letrec: " + pair, 0, 0);
+            }
+            names.add(sym.name());
+            valueForms.add(cadr(pc));
+            cur = c.cdr();
+        }
+
+        // Создаём scope для bindings (переменные видны внутри своих значений и тела)
+        Scope newScope = new LetrecScope();
+        ((LetrecScope) newScope).names.addAll(names);
+        markMutatedInForm(cdr(rest), (LetrecScope) newScope);
+
+        // Анализируем значения в этом scope
+        List<IrNode> valueNodes = new ArrayList<>();
+        LetrecScope letrecScope = (LetrecScope) newScope;
+        for (LispValue vf : valueForms) {
+            scopes.add(letrecScope);
+            valueNodes.add(analyzeInner(vf));
+            scopes.remove(scopes.size() - 1);
+        }
+
+        // Создаём SetBang для каждой переменной
+        List<IrNode> setForms = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            boolean boxed = letrecScope.mutated.contains(names.get(i));
+            VarRef ref = new VarRef(
+                    boxed ? VarRef.Scope.BOXED : VarRef.Scope.LETREC,
+                    names.get(i));
+            setForms.add(new SetBang(ref.scope(), names.get(i), valueNodes.get(i)));
+        }
+
+        // Анализируем тело в том же scope — переменные видны внутри lambda
+        scopes.add(letrecScope);
+        IrNode body = analyzeBody(bodyVal);
+        scopes.remove(scopes.size() - 1);
+
+        // Result: (begin (define x #f) ... (set! x val1) ... body)
+        // Без let — все через Environment
+        List<IrNode> defineForms = new ArrayList<>();
+        for (String name : names) {
+            defineForms.add(new Define(name, new Const(LispBoolean.FALSE)));
+        }
+
+        List<IrNode> allForms = new ArrayList<>();
+        allForms.addAll(defineForms);
+        allForms.addAll(setForms);
+        allForms.add(body);
+        return new Begin(allForms);
+    }
+
     private IrNode analyzeAnd(Cons cons) {
         List<IrNode> forms = new ArrayList<>();
         LispValue cur = cons.cdr();
@@ -688,6 +769,9 @@ public final class Analyzer {
         } else if (node instanceof Let l) {
             for (Let.Binding b : l.bindings()) collectVarRefs(b.value(), out);
             collectVarRefs(l.body(), out);
+        } else if (node instanceof LetRec lr) {
+            for (LetRec.Binding b : lr.bindings()) collectVarRefs(b.value(), out);
+            collectVarRefs(lr.body(), out);
         } else if (node instanceof Lambda l) {
             collectVarRefs(l.body(), out);
         } else if (node instanceof SetBang s) {
@@ -734,8 +818,12 @@ public final class Analyzer {
         return car(cdr(v));
     }
 
-    private static final class Scope {
+    private static class Scope {
         final Set<String> names = new HashSet<>();
         final Set<String> mutated = new HashSet<>();
+    }
+
+    /** Специальный scope для letrec — переменные хранятся в Environment. */
+    private static class LetrecScope extends Scope {
     }
 }

@@ -51,16 +51,25 @@ final class Generator implements Opcodes {
     private final int[] nextSlot;
     private final Label bodyStart;
     private final List<String> params;
+    private final boolean hasRest;
 
     Generator(MethodVisitor mv, String className, List<Compiler.ClassBytes> classes) {
         this(mv, className, new HashMap<>(), false, List.of(), List.of(), classes,
-                1, null, List.of());
+                1, null, List.of(), false);
     }
 
     Generator(MethodVisitor mv, String className, Map<String, Integer> locals,
               boolean inLambda, List<String> captured, List<String> capturedBoxed,
               List<Compiler.ClassBytes> classes, int firstFreeSlot, Label bodyStart,
               List<String> params) {
+        this(mv, className, locals, inLambda, captured, capturedBoxed, classes,
+                firstFreeSlot, bodyStart, params, false);
+    }
+
+    Generator(MethodVisitor mv, String className, Map<String, Integer> locals,
+              boolean inLambda, List<String> captured, List<String> capturedBoxed,
+              List<Compiler.ClassBytes> classes, int firstFreeSlot, Label bodyStart,
+              List<String> params, boolean hasRest) {
         this.mv = mv;
         this.className = className;
         this.locals = locals;
@@ -71,6 +80,7 @@ final class Generator implements Opcodes {
         this.nextSlot = new int[]{firstFreeSlot};
         this.bodyStart = bodyStart;
         this.params = params;
+        this.hasRest = hasRest;
     }
 
     void emit(IrNode node) {
@@ -207,6 +217,13 @@ final class Generator implements Opcodes {
             }
             case CAPTURED_BOXED -> {
                 // Загружаем из Environment (для loop в namedLet)
+                loadEnv();
+                mv.visitLdcInsn(v.name());
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
+            }
+            case LETREC -> {
+                // LETREC — переменная в Environment (для letrec)
                 loadEnv();
                 mv.visitLdcInsn(v.name());
                 mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
@@ -393,6 +410,32 @@ final class Generator implements Opcodes {
                 mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
                         "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
             }
+            case CAPTURED -> {
+                // CAPTURED в letrec — переменная в Environment
+                loadEnv();
+                mv.visitLdcInsn(node.name());
+                emit(node.value());
+                mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispValue");
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "set", "(Ljava/lang/String;Llispm/runtime/LispValue;)V", false);
+                loadEnv();
+                mv.visitLdcInsn(node.name());
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
+            }
+            case LETREC -> {
+                // LETREC — переменная в Environment (для letrec)
+                loadEnv();
+                mv.visitLdcInsn(node.name());
+                emit(node.value());
+                mv.visitTypeInsn(CHECKCAST, "lispm/runtime/LispValue");
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "set", "(Ljava/lang/String;Llispm/runtime/LispValue;)V", false);
+                loadEnv();
+                mv.visitLdcInsn(node.name());
+                mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
+                        "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
+            }
             case LOCAL -> {
                 Integer slot = locals.get(node.name());
                 if (slot == null) {
@@ -433,9 +476,6 @@ final class Generator implements Opcodes {
                 mv.visitMethodInsn(INVOKEVIRTUAL, "lispm/env/Environment",
                         "lookup", "(Ljava/lang/String;)Llispm/runtime/LispValue;", false);
             }
-            case CAPTURED -> throw new IllegalStateException(
-                    "SetBang CAPTURED невозможен (мутируемая должна быть BOXED): "
-                            + node.name());
         }
     }
 
@@ -486,10 +526,12 @@ final class Generator implements Opcodes {
             throw new IllegalStateException("TailCall вне функции");
         }
         List<IrNode> args = node.args();
-        if (args.size() != params.size()) {
-            throw new UnsupportedOperationException(
-                    "TailCall с неверным числом аргументов (rest) пока не поддерживается");
+        int numParams = params.size();
+        if (numParams == 0) {
+            throw new IllegalStateException("TailCall с нулём параметров");
         }
+        
+        // Выделяем временные слоты для всех аргументов
         List<Integer> tempSlots = new ArrayList<>();
         for (IrNode arg : args) {
             emit(arg);
@@ -497,15 +539,75 @@ final class Generator implements Opcodes {
             mv.visitVarInsn(ASTORE, slot);
             tempSlots.add(slot);
         }
-        for (int i = 0; i < params.size(); i++) {
-            String pname = params.get(i);
-            Integer pslot = locals.get(pname);
-            if (pslot == null) {
-                throw new IllegalStateException("Параметр не найден: " + pname);
+        
+        if (hasRest) {
+            // Rest-аргумент: последние N-1 args копируются в locals, extra → список
+            int regularCount = numParams - 1;
+            for (int i = 0; i < Math.min(regularCount, args.size()); i++) {
+                String pname = params.get(i);
+                Integer pslot = locals.get(pname);
+                if (pslot == null) {
+                    throw new IllegalStateException("Параметр не найден: " + pname);
+                }
+                mv.visitVarInsn(ALOAD, tempSlots.get(i));
+                mv.visitVarInsn(ASTORE, pslot);
             }
-            mv.visitVarInsn(ALOAD, tempSlots.get(i));
-            mv.visitVarInsn(ASTORE, pslot);
+            
+            // Rest-аргумент: собираем список из extra args
+            String restName = params.get(numParams - 1);
+            Integer restSlot = locals.get(restName);
+            if (restSlot == null) {
+                throw new IllegalStateException("Rest-параметр не найден: " + restName);
+            }
+            
+            int extraArgs = args.size() - regularCount;
+            if (extraArgs <= 0) {
+                // Нет extra args → пустой список
+                mv.visitFieldInsn(GETSTATIC, "lispm/runtime/LispNil", "INSTANCE",
+                        "Llispm/runtime/LispValue;");
+            } else {
+                // Собираем список из extra args
+                // Создаём массив общего размера и заполняем все args
+                mv.visitLdcInsn(args.size());
+                mv.visitTypeInsn(ANEWARRAY, "java/lang/Object");
+                mv.visitInsn(DUP);
+                // Копируем все regular args в массив
+                for (int i = 0; i < regularCount && i < args.size(); i++) {
+                    mv.visitInsn(DUP);
+                    mv.visitLdcInsn(i);
+                    mv.visitVarInsn(ALOAD, tempSlots.get(i));
+                    mv.visitInsn(AASTORE);
+                }
+                // Копируем extra args в массив
+                for (int i = 0; i < extraArgs; i++) {
+                    mv.visitInsn(DUP);
+                    mv.visitLdcInsn(regularCount + i);
+                    mv.visitVarInsn(ALOAD, tempSlots.get(regularCount + i));
+                    mv.visitInsn(AASTORE);
+                }
+                // Вызываем listFromArgs с offset = regularCount
+                mv.visitMethodInsn(INVOKESTATIC, "lispm/runtime/RuntimeSupport",
+                        "listFromArgs", "([Ljava/lang/Object;I)Llispm/runtime/LispValue;", false);
+            }
+            mv.visitVarInsn(ASTORE, restSlot);
+        } else {
+            // Без rest: точное совпадение
+            if (args.size() != numParams) {
+                throw new UnsupportedOperationException(
+                        "TailCall с неверным числом аргументов: ожидалось " + numParams
+                        + ", получено " + args.size());
+            }
+            for (int i = 0; i < numParams; i++) {
+                String pname = params.get(i);
+                Integer pslot = locals.get(pname);
+                if (pslot == null) {
+                    throw new IllegalStateException("Параметр не найден: " + pname);
+                }
+                mv.visitVarInsn(ALOAD, tempSlots.get(i));
+                mv.visitVarInsn(ASTORE, pslot);
+            }
         }
+        
         mv.visitJumpInsn(GOTO, bodyStart);
         mv.visitInsn(ACONST_NULL);
     }
