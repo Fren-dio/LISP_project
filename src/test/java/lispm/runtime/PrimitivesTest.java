@@ -130,4 +130,14 @@ class PrimitivesTest {
         assertNotNull(sb);
         assertEquals("hello", sb.toString());
     }
+
+    @Test
+    void javaCallInstance() {
+        // Создать StringBuilder и вызвать append через java-call
+        Object sb = call("java-new", new LispString("java.lang.StringBuilder"));
+        Object result = call("java-call", sb, new LispString("append"), new LispString("hello"));
+        assertNotNull(result);
+        assertInstanceOf(StringBuilder.class, result);
+        assertEquals("hello", ((StringBuilder) result).toString());
+    }
 }

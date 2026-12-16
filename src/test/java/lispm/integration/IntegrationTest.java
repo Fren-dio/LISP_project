@@ -93,6 +93,16 @@ class IntegrationTest {
     }
 
     @Test
+    void tcoWithRest() {
+        // Функция с rest-параметром и accumulator для TCO
+        // (sum 1 2 3) → (sum-loop 1 2 3 0)
+        // В хвостовой позиции: (sum-loop rest (+ acc (car rest)))
+        lisp.eval("(define (sum . nums) (let loop ((rest nums) (acc 0)) (if (null? rest) acc (loop (cdr rest) (+ acc (car rest))))))");
+        assertEquals(i(6), lisp.eval("(sum 1 2 3)"));
+        assertEquals(i(55), lisp.eval("(sum 1 2 3 4 5 6 7 8 9 10)"));
+    }
+
+    @Test
     void namedLetLoop() {
         assertEquals(i(55), lisp.eval(
                 "(let loop ((n 10) (acc 0)) (if (= n 0) acc (loop (- n 1) (+ acc n))))"));
