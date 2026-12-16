@@ -3,6 +3,8 @@ package lispm.integration;
 import lispm.runtime.LispBoolean;
 import lispm.runtime.LispInteger;
 import lispm.runtime.LispNil;
+import lispm.runtime.LispString;
+import lispm.runtime.LispSymbol;
 import lispm.runtime.error.LispError;
 import lispm.runtime.error.LispException;
 import lispm.runtime.error.LispRaise;
@@ -13,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class IntegrationTest {
 
-    private final LispTestHelper lisp = new LispTestHelper();
+    private final LispTestHelper lisp = new LispTestHelper(new java.io.File("dump"));
 
     private static LispInteger i(long n) { return new LispInteger(n); }
 
@@ -159,5 +161,33 @@ class IntegrationTest {
         assertEquals(i(2), lisp.eval("(or #f 2 3)"));
         assertEquals(i(3), lisp.eval("(or #f #f 3)"));
         assertEquals(LispBoolean.FALSE, lisp.eval("(or)"));
+    }
+
+    @Test
+    void makeParameter() {
+        // make-parameter возвращает ParameterCallable, при вызове — текущее значение
+        assertEquals(i(42), lisp.eval("((make-parameter 42))"));
+    }
+
+    @Test
+    void parameterizeBasic() {
+        lisp.eval("(define current-value (make-parameter 0))");
+        assertEquals(i(0), lisp.eval("(current-value)"));
+        assertEquals(i(100), lisp.eval("(parameterize ((current-value 100)) (current-value))"));
+        assertEquals(i(0), lisp.eval("(current-value)"));
+    }
+
+    @Test
+    void parameterizeNested() {
+        lisp.eval("(define counter (make-parameter 1))");
+        assertEquals(i(20), lisp.eval("(parameterize ((counter 10)) (parameterize ((counter 20)) (counter)))"));
+        assertEquals(i(1), lisp.eval("(counter)"));
+    }
+
+    @Test
+    void parameterizeRestoresValue() {
+        lisp.eval("(define x (make-parameter 'initial))");
+        assertEquals(LispNil.INSTANCE, lisp.eval("(parameterize ((x 'changed)) ())"));
+        assertEquals(new LispSymbol("initial"), lisp.eval("(x)"));
     }
 }

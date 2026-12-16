@@ -206,12 +206,12 @@ class AnalyzerTest {
 
     @Test
     void setLocal() {
-        // (let ((x 1)) (set! x 2)) — x мутируется → CAPTURED_BOXED (Cell)
+        // (let ((x 1)) (set! x 2)) — x мутируется → BOXED (Cell в local slot)
         IrNode node = analyze("(let ((x 1)) (set! x 2))");
         Let l = (Let) node;
         SetBang s = (SetBang) l.body();
         assertEquals("x", s.name());
-        assertEquals(VarRef.Scope.CAPTURED_BOXED, s.scope());
+        assertEquals(VarRef.Scope.BOXED, s.scope());
     }
 
     @Test

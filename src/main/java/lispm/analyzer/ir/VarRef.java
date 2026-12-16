@@ -2,12 +2,12 @@ package lispm.analyzer.ir;
 
 /**
  * Ссылка на переменную.
- * scope: LOCAL (JVM slot), CAPTURED (поле-значение),
- *        CAPTURED_BOXED (поле-Cell), GLOBAL (Environment).
+ * scope: LOCAL (JVM slot, значение), CAPTURED (поле-значение),
+ *        CAPTURED_BOXED (поле-Cell), BOXED (JVM slot, Cell), GLOBAL (Environment).
  */
 public record VarRef(Scope scope, String name) implements IrNode {
 
     public enum Scope {
-        LOCAL, CAPTURED, CAPTURED_BOXED, GLOBAL
+        LOCAL, CAPTURED, CAPTURED_BOXED, BOXED, GLOBAL
     }
 }

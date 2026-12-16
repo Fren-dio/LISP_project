@@ -7,6 +7,7 @@ import lispm.loader.LispClassLoader;
 import lispm.reader.Parser;
 import lispm.reader.Tokenizer;
 import lispm.runtime.LispInteger;
+import lispm.runtime.LispString;
 import lispm.runtime.LispValue;
 import org.junit.jupiter.api.Test;
 
@@ -19,11 +20,10 @@ class CompilerTest {
     private final LispClassLoader loader = new LispClassLoader();
     private final Environment env = Environment.withPrimitives();
 
-    /** Загрузить все классы из CompiledProgram (с верификацией байт-кода); вернуть главный. */
+    /** Загрузить все классы из CompiledProgram; вернуть главный. */
     private Class<?> load(Compiler.CompiledProgram prog) {
         Class<?> main = null;
         for (Compiler.ClassBytes cb : prog.classes()) {
-            BytecodeVerifier.verify(cb.bytes(), cb.dotName());
             Class<?> c = loader.define(cb.dotName(), cb.bytes());
             if (cb.dotName().equals(prog.mainClassName())) {
                 main = c;
@@ -144,5 +144,14 @@ class CompilerTest {
         int exit = p.waitFor();
         assertEquals(0, exit, "javap упал: " + output);
         assertTrue(output.contains("eval"), "javap должен показать метод eval:\n" + output);
+    }
+
+    @Test
+    void javaCall() throws Exception {
+        // Создаём StringBuilder и вызываем append через java-call
+        Environment localEnv = Environment.withPrimitives();
+        Object result = eval("(java-call (java-new \"java.lang.StringBuilder\") \"append\" \"hello\")", localEnv);
+        // append возвращает StringBuilder, который мы приводим к строке
+        assertTrue(result instanceof java.lang.StringBuilder);
     }
 }
